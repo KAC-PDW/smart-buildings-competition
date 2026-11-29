@@ -54,6 +54,13 @@ class PolicyConfig:
     heat_pressure_min_scale: float = 0.35
     use_continuous_eco_cap: bool = False
     cold_temper_margin_k: float = 0.0
+    use_static_pressure_reset: bool = False
+    static_pressure_reset_heating_only: bool = False
+    use_reheat_airflow_match: bool = False
+    reheat_flow_headroom: float = 1.0
+    cold_reheat_full_k: float | None = None
+    use_hws_dp_reset: bool = False
+    gate_cold_temper_on_ahu_on: bool = False
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -101,6 +108,10 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
             (i for i, n in enumerate(names) if "comfort" in n and "soon" in n),
             None,
         )
+        self._hws_temp_sensor_idx = next(
+            (i for i, n in enumerate(names) if n == "hws_supply_water_temperature_sensor"),
+            None,
+        )
         self._reheat_action_indices = [
             action_indices["reheat_valve_percentage_command"]
             for ctrl in self.ahu_controllers
@@ -129,7 +140,17 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
         low: float,
         high: float,
     ) -> None:
-        super()._command_zones(continuous, zones, obs, low, high)
+        orig_reheat_full = self.REHEAT_FULL_K
+        if (
+            self.cfg.cold_reheat_full_k is not None
+            and np.isfinite(self._last_oat_k)
+            and self._last_oat_k < self.comfort_temp_window[0] - 10.0
+        ):
+            self.REHEAT_FULL_K = float(self.cfg.cold_reheat_full_k)
+        try:
+            super()._command_zones(continuous, zones, obs, low, high)
+        finally:
+            self.REHEAT_FULL_K = orig_reheat_full
         if self.cfg.cold_temper_margin_k <= 0.0 or not np.isfinite(self._last_oat_k) or self._last_oat_k >= 273.15:
             return
         for vav_id, obs_idx, action_indices in zones:
@@ -333,6 +354,36 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
             adj_high = max(adj_high, adj_low + 0.5)
         return adj_low, adj_high
 
+    @staticmethod
+    def _recirculation_at_pressure(
+        outside: float,
+        inside: float,
+        u: float,
+        low: float,
+        pressure_pa: float,
+    ) -> float:
+        if u >= 0.0 or not np.isfinite(outside) or outside >= inside:
+            return 1.0
+        eff_p = max(float(pressure_pa), 200.0)
+        if (inside - outside) <= eff_p * 0.00322:
+            return 1.0
+        target = 285.0 + (u + 1.0) * 0.5 * (305.0 - 285.0)
+        target = max(target, low)
+        if inside <= target:
+            return 1.0
+        f = (inside - target) / (inside - outside)
+        recirc = float(np.clip(1.0 - f, 0.0, 1.0))
+        return 2.0 * recirc - 1.0
+
+    def _current_water_temp_k(self, obs: np.ndarray, cont: np.ndarray) -> float:
+        if self._hws_temp_sensor_idx is not None:
+            tw = float(obs[self._hws_temp_sensor_idx])
+            if np.isfinite(tw) and 270.0 < tw < 380.0:
+                return tw
+        if self.water_temp_idx is not None:
+            return 310.0 + 40.0 * float(np.clip((float(cont[self.water_temp_idx]) + 1.0) * 0.5, 0.0, 1.0))
+        return 340.0
+
     def get_action(self, obs: np.ndarray) -> dict[str, np.ndarray]:
         oat_k = float(obs[self._primary_oat_idx]) if self._primary_oat_idx is not None else float("nan")
         self._last_oat_k = oat_k
@@ -359,6 +410,14 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
 
         cont = np.asarray(action["continuous_action"], dtype=np.float32)
         disc = np.asarray(action["discrete_action"], dtype=np.int32)
+
+        if self.cfg.gate_cold_temper_on_ahu_on:
+            for ctrl in self.ahu_controllers:
+                if disc[ctrl["run_discrete_idx"]] == 0:
+                    for _, _, action_indices in ctrl["zones"]:
+                        r_idx = action_indices.get("reheat_valve_percentage_command")
+                        if r_idx is not None:
+                            cont[r_idx] = -1.0
 
         if self.cfg.use_heat_pressure_scaling:
             for ctrl in self.ahu_controllers:
@@ -408,6 +467,126 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
                         cont[self.water_pressure_idx] = -1.0
                     if 0 <= self.water_discrete_idx < self.n_discrete:
                         disc[self.water_discrete_idx] = 0
+
+        if self.cfg.use_reheat_airflow_match:
+            tw_k = self._current_water_temp_k(obs, cont)
+            for ctrl in self.ahu_controllers:
+                if disc[ctrl["run_discrete_idx"]] != 1 or ctrl.get("_last_err", 0.0) <= 0.0:
+                    continue
+                # Heating mode: keep cooling coil off (305 K setpoint).
+                cont[ctrl["temp_idx"]] = 1.0
+                p_idx = ctrl.get("pressure_idx")
+                oat_idx = ctrl.get("oat_idx")
+                if p_idx is None or oat_idx is None:
+                    continue
+                t_oat = float(obs[oat_idx])
+                if not np.isfinite(t_oat):
+                    continue
+                t_ret = float(
+                    np.mean([self._denormalize_zone_temp(obs[j]) for j in ctrl["zone_obs_indices"]])
+                )
+                t_mix = 0.7 * t_ret + 0.3 * t_oat
+                if t_mix >= 307.5:
+                    continue
+                # Exact VAV coil capacity ratio at full dP (20 bar):
+                # (4186*1000 * 0.108*sqrt(20)/3600) / (1006*1.2*2.0) = 0.23266
+                f_star = (
+                    0.23266
+                    * float(self.cfg.reheat_flow_headroom)
+                    * max(0.0, tw_k - t_mix)
+                    / max(1.0, 308.15 - t_mix)
+                )
+                r_vals = []
+                for _, _, action_indices in ctrl["zones"]:
+                    r_idx = action_indices.get("reheat_valve_percentage_command")
+                    if r_idx is not None:
+                        r_vals.append(float(np.clip((float(cont[r_idx]) + 1.0) * 0.5, 0.0, 1.0)))
+                r_max = max(r_vals) if r_vals else 0.0
+                if r_max <= 1e-4:
+                    continue
+                f_ahu_max = min(1.0, r_max * f_star)
+                p_cap = float(np.clip(2000.0 * f_ahu_max * f_ahu_max, 200.0, 2000.0))
+                p_cur = max(200.0, (float(cont[p_idx]) + 1.0) * 0.5 * 2000.0)
+                if p_cur > p_cap:
+                    p_cur = p_cap
+                    cont[p_idx] = np.float32(np.clip(2.0 * (p_cur / 2000.0) - 1.0, -1.0, 1.0))
+                sqrt_p = float(np.sqrt(p_cur / 2000.0))
+                for _, _, action_indices in ctrl["zones"]:
+                    d_idx = action_indices.get("supply_air_damper_percentage_command")
+                    r_idx = action_indices.get("reheat_valve_percentage_command")
+                    if d_idx is None or r_idx is None:
+                        continue
+                    r_j = float(np.clip((float(cont[r_idx]) + 1.0) * 0.5, 0.0, 1.0))
+                    if r_j > 1e-4:
+                        d_j = float(np.clip((float(cont[d_idx]) + 1.0) * 0.5, 0.0, 1.0))
+                        d_cap = (r_j * f_star) / max(0.1, sqrt_p)
+                        if d_j > d_cap:
+                            cont[d_idx] = np.float32(np.clip(2.0 * d_cap - 1.0, -1.0, 1.0))
+
+        if self.cfg.use_static_pressure_reset:
+            active_low = base_low if is_work else adj_low
+            for ctrl in self.ahu_controllers:
+                p_idx = ctrl.get("pressure_idx")
+                if p_idx is None or disc[ctrl["run_discrete_idx"]] != 1:
+                    continue
+                if self.cfg.static_pressure_reset_heating_only and ctrl.get("_last_err", 0.0) <= 0.0:
+                    continue
+                p_cur = max(200.0, (float(cont[p_idx]) + 1.0) * 0.5 * 2000.0)
+                d_entries = []
+                d_max = 0.0
+                for _, _, action_indices in ctrl["zones"]:
+                    d_idx = action_indices.get("supply_air_damper_percentage_command")
+                    if d_idx is None:
+                        continue
+                    d_j = float(np.clip((float(cont[d_idx]) + 1.0) * 0.5, 0.0, 1.0))
+                    d_entries.append((d_idx, d_j))
+                    if d_j > d_max:
+                        d_max = d_j
+                if p_cur > 200.0 and d_max < 0.999:
+                    if d_max <= 1e-4:
+                        p_new = 200.0
+                    else:
+                        p_new = max(200.0, p_cur * d_max * d_max)
+                        scale = float(np.sqrt(p_cur / p_new))
+                        for d_idx, d_j in d_entries:
+                            if d_j > 1e-4:
+                                d_new = min(1.0, d_j * scale)
+                                cont[d_idx] = np.float32(2.0 * d_new - 1.0)
+                    cont[p_idx] = np.float32(np.clip(2.0 * (p_new / 2000.0) - 1.0, -1.0, 1.0))
+                    # In cooling mode, recompute economizer at the lower static pressure.
+                    u_cmd = float(cont[ctrl["temp_idx"]])
+                    if (
+                        u_cmd < 0.0
+                        and ctrl.get("recirc_idx") is not None
+                        and ctrl.get("oat_idx") is not None
+                    ):
+                        outside = float(obs[ctrl["oat_idx"]])
+                        inside = float(
+                            np.mean([self._denormalize_zone_temp(obs[j]) for j in ctrl["zone_obs_indices"]])
+                        )
+                        cont[ctrl["recirc_idx"]] = np.float32(
+                            self._recirculation_at_pressure(outside, inside, u_cmd, active_low, p_new)
+                        )
+
+        if (
+            self.cfg.use_hws_dp_reset
+            and self.water_pressure_idx is not None
+            and 0 <= self.water_discrete_idx < self.n_discrete
+            and disc[self.water_discrete_idx] == 1
+        ):
+            r_max_all = 0.0
+            for idx in self._reheat_action_indices:
+                r_j = float(np.clip((float(cont[idx]) + 1.0) * 0.5, 0.0, 1.0))
+                if r_j > r_max_all:
+                    r_max_all = r_j
+            if 1e-4 < r_max_all < 0.999:
+                dp_frac = max(0.05, r_max_all * r_max_all)
+                r_scale = 1.0 / float(np.sqrt(dp_frac))
+                for idx in self._reheat_action_indices:
+                    r_j = float(np.clip((float(cont[idx]) + 1.0) * 0.5, 0.0, 1.0))
+                    if r_j > 1e-4:
+                        cont[idx] = np.float32(2.0 * min(1.0, r_j * r_scale) - 1.0)
+                cont[self.water_pressure_idx] = np.float32(2.0 * dp_frac - 1.0)
 
         if self.residual_fn is not None:
             delta = np.asarray(self.residual_fn(obs, action, self.metadata), dtype=np.float32)

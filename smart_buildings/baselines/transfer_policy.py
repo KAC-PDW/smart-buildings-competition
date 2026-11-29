@@ -28,7 +28,7 @@ BEST_CONFIG = PolicyConfig(
     precool_trigger_delta_k=6.0,
     precool_margin_k=1.0,
     preheat_trigger_delta_k=15.0,
-    preheat_margin_k=1.0,
+    preheat_margin_k=0.0,
     pre_window_hours=3,
     fix_sensor_band_precond=True,
     fix_hws_pump_demand_check=True,
@@ -52,6 +52,13 @@ BEST_CONFIG = PolicyConfig(
     heat_pressure_min_scale=0.35,
     use_continuous_eco_cap=True,
     cold_temper_margin_k=0.35,
+    use_static_pressure_reset=True,
+    static_pressure_reset_heating_only=True,
+    use_reheat_airflow_match=True,
+    reheat_flow_headroom=1.35,
+    cold_reheat_full_k=None,
+    use_hws_dp_reset=True,
+    gate_cold_temper_on_ahu_on=True,
 )
 
 

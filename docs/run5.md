@@ -9,7 +9,7 @@
 
 ## 1. 실험 설계
 
-V8의 유일한 정책 변경은 `soft_heat_guard_max_oat_delta_k=4.0`입니다. `GeneralizedHVACPolicy._ahu_error`에서 외기 온도가 쾌적 하한보다 4K 이상 높으면 연소성 한랭 구역 가드를 억제하고, `worst_heat >= 4.5K`인 임박한 5K 페널티 절벽 구간만 예외적으로 허용합니다. 목적은 고온 기후에서 일시적으로 과냉각된 구역을 난방으로 오인해 HWS를 켜는 `phoenix_4` 회귀를 제거하면서 한랭 기후 이득은 유지하는 것입니다.
+V8의 유일한 정책 변경은 `soft_heat_guard_max_oat_delta_k=4.0`입니다. `GeneralizedHVACPolicy._ahu_error`에서 외기 온도가 `comfort_lo - 4.0 K` 이상(`OAT >= comfort_lo - 4.0 K`)이면 연성(soft) 난방 가드를 억제하고(`OAT < comfort_lo - 4.0 K`인 한랭 구간에서만 허용), `worst_heat >= 4.5 K`인 임박한 5K 페널티 절벽 구간만 예외적으로 허용합니다. 목적은 고온 기후에서 일시적으로 과냉각된 구역을 난방으로 오인해 HWS를 켜는 `phoenix_4` 회귀를 제거하면서 한랭 기후 이득은 유지하는 것입니다.
 
 | 항목 | V7 | V8 |
 | --- | --- | --- |

@@ -37,9 +37,9 @@
 
 * `smart_buildings/run_floor_generator.py` / `run_scenario_generator.py`: 절차적 건물 및 시나리오 생성기 (`minneapolis` 포함 미사용 기상 스트립 활용 가능).
 
-* `smart_buildings_toolkit/`: 실험 도구 모음. 진입점은 `scripts/run_experiment.py`(`--mode smoke|rep5|all40|run2|run3|run4|official30|export3d`, `--workers N`), 보조 스크립트로 `scripts/sync_to_transfer_policy.py`, `scripts/check_submission.py`, `scripts/selfcheck.py`가 있으며, 내부에 `toolkit/policy_core.py`(`PolicyConfig`, `GeneralizedHVACPolicy`), `forecasters.py`(Arm A/B/C/D/E), `evaluator.py`, `scenarios.py`(`diverse=True` 6개 기후 라운드 로빈 포함), `exporter_3d.py`, `optimizer_cma.py`, `paths.py`가 있습니다.
+* `smart_buildings_toolkit/`: 실험 도구 모음. 진입점은 `scripts/run_experiment.py`(`--mode smoke|rep5|all40|run2|run3|run4|official30|export3d`, `--workers N`), 보조 스크립트로 `scripts/sync_to_transfer_policy.py`, `scripts/build_kaggle_submission.py`, `scripts/check_submission.py`, `scripts/selfcheck.py`가 있으며, 내부에 `toolkit/policy_core.py`(`PolicyConfig`, `GeneralizedHVACPolicy`), `forecasters.py`(Arm A/B/C/D/E), `evaluator.py`, `scenarios.py`(`diverse=True` 6개 기후 라운드 로빈 포함), `exporter_3d.py`, `optimizer_cma.py`, `paths.py`가 있습니다.
 
-* `kaggle/`: 개발·절제 실험용 노트북(`smart_buildings_ablation.ipynb`, Internet ON)과 푸시 메타데이터(`kernel-metadata.json`). 실제 리더보드 제출은 **Internet OFF** 환경의 자급자족 제출 노트북으로 분리해 제출합니다(§3, §6).
+* `kaggle/`: 개발·절제 실험용 노트북(`smart_buildings_ablation.ipynb`, Internet ON)과 푸시 메타데이터(`kernel-metadata.json`), 그리고 `build_kaggle_submission.py`로 생성되는 실제 리더보드 제출용 **Internet OFF** 자급자족 노트북(`submission_notebook.ipynb`)이 있습니다(§3, §6).
 
 * `docs/`: 실험 리포트(`run<N>.md`). 실험 종료 시 결과 표와 관찰을 커밋합니다.
 
