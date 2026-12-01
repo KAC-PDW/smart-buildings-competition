@@ -1,0 +1,115 @@
+# Run 6 — V9 열·유체 물리 개선 (재열 코일 공기량 정합, 정압 리셋)
+
+- 날짜: 2026-11-30 (KST)
+- 실행 위치: Kaggle Notebook (`kabonzz/notebookaf13d60ffe`, version 11, CPU 4 workers, Internet ON)
+- 저장소 커밋: `6afca63`
+- 상태: **완료** (`KernelWorkerStatus.COMPLETE`, version 11, 2026-11-30 09:30 KST)
+- 규모: 공식 30개 + `unseen_diverse` 6개 = 36롤아웃 × 8,640스텝 = 311,040스텝
+- 소요: 공식 30개 정책 추론 합계 **729.7초(12.2분)**
+
+## 1. 실험 설계
+
+Run 5(V8) 이후 남은 단일 약점은 `building_train_1/fairbanks_1`(`0.1685` vs `fixed_setpoint` `0.1475`)이었다. V9는 이 시나리오를 에너지 측면에서 뜯어 세 가지 플랜트 레벨 비효율을 제거한다. 모든 변경은 `PolicyConfig` 플래그로 켜고 끌 수 있다.
+
+| 플래그 | 기본값 | 의미 |
+| --- | --- | --- |
+| `use_reheat_airflow_match` | `False` | 난방 중 AHU 정압·구역 댐퍼를 재열 코일 용량에 맞춘다(`reheat_flow_headroom=1.35`), AHU `temp_idx=1.0`(305 K)로 냉각 코일 무력화 |
+| `use_static_pressure_reset` | `False` | 난방 모드에서 활성 댐퍼를 열고 정압을 `d_max²`로 낮춘다(동일 풍량, 팬 동력 감소) |
+| `use_hws_dp_reset` | `False` | HWS 차압을 `max(0.05, r_max²)`로 낮추고 개방 재열 밸브를 `1/sqrt(dp_frac)`로 보상 |
+| `gate_cold_temper_on_ahu_on` | `False` | OFF AHU의 재열 밸브를 닫아 무풍 유닛이 유령 펌프를 돌리지 못하게 한다 |
+| `preheat_margin_k` | `0.0` (V8: `1.0`) | 극한 한랭에서 야간 예열 오버슈트 제거 |
+
+가설: 재열 코일 유량 상한(`vav_reheat_water_flowrate=0.108`)과 토출 한계(308.15 K) 때문에 극한 한랭에서 정압을 최대로 올리면 토출 온도가 실온으로 붕괴해 가스·팬을 태우고 실효 난방은 줄어든다. 코일 용량에 맞춘 풍량이 유닛당 유효 열량을 최대화한다.
+
+## 2. 사전 검증 (로컬, 1,440스텝 = 5일)
+
+`python -m smart_buildings.evaluate --policies transfer --buildings <b> --weathers <w> --steps 1440` 재현 결과:
+
+| 시나리오 | V8 | **V9** | Δ |
+| --- | ---: | ---: | ---: |
+| `building_train_1/fairbanks_1` | 0.15809 | **0.12030** | −23.9% |
+| `building_train_8/fairbanks_8` | 0.05223 | **0.04358** | −16.6% |
+| `building_train_1/phoenix_5` | 0.05999 | **0.05715** | −4.7% |
+| `building_train_1/atlanta_2` | — | 0.02101 | 고온·온화 기후 회귀 없음 |
+
+- `selfcheck.py` OK, `check_submission.py --steps 48` PASS, 30롤아웃 정책 추론 추정 **5.6분**
+- `build_kaggle_submission.py` 재생성 결과가 `kaggle/submission_notebook.ipynb`와 **완전 동일**(셀 2개, 1,664줄)
+
+## 3. V8 기준 결과
+
+| 지표 | V8 |
+| --- | ---: |
+| 공식 30개 평균 MAE | **0.037297** |
+| 미공개 6개 기후 평균 MAE | 0.049158 |
+| atlanta / denver / fairbanks / phoenix / singapore | 0.026496 / 0.029323 / 0.062353 / 0.043245 / 0.025070 |
+| 정책 추론(공식 30) | 703.1초 |
+
+## 4. 결과
+
+### 4.1 V8 대비 (`compare_runs.py`)
+
+| 지표 | V8 | **V9** | Δ |
+| --- | ---: | ---: | ---: |
+| 공식 30개 평균 MAE | 0.037297 | **0.036166** | **−0.001131 (−3.03%)** |
+| 미공개 6개 기후 평균 MAE | 0.049158 | **0.046639** | **−0.002519 (−5.12%)** |
+| `building_train_1/fairbanks_1` | 0.168535 | **0.123563** | **−0.044972 (−26.7%)** |
+| 정책 추론(공식 30) | 703.1초 | 729.7초 | +26.6초 |
+
+### 4.2 공식 기준선 대비
+
+| 정책 | 30개 시나리오 평균 MAE | V9 대비 |
+| --- | ---: | ---: |
+| **`transfer` V9** | **0.036166** | — |
+| `pid_water` | 0.054141 | +0.017975 (**−33.2%**) |
+| `fixed_setpoint` | 0.065915 | +0.029749 (−45.1%) |
+| `pid` | 0.067356 | +0.031190 (−46.3%) |
+| `bang_bang` | 0.225203 | +0.189037 (−83.9%) |
+
+### 4.3 도시별 평균 MAE (6개 건물 평균)
+
+| 도시 | V8 | **V9** | Δ |
+| --- | ---: | ---: | ---: |
+| `atlanta` | 0.026496 | 0.027673 | **+4.44%** |
+| `denver` | 0.029323 | 0.030880 | **+5.31%** |
+| `fairbanks` | 0.062353 | **0.053644** | **−13.97%** |
+| `phoenix` | 0.043245 | 0.043583 | +0.78% |
+| `singapore` | 0.025070 | 0.025051 | −0.08% |
+
+### 4.4 미공개 6개 기후 합성 건물 (8,640스텝)
+
+| 건물 / 기상 | 기후군 | V8 | **V9** |
+| --- | --- | ---: | ---: |
+| `building_0500` / `minneapolis_1` | 한랭 대륙성 | 0.06429 | **0.05721** |
+| `building_0501` / `atlanta_4` | 온화·습윤 | 0.03146 | 0.03145 |
+| `building_0502` / `denver_1` | 고지대 대륙성 | 0.06149 | **0.05876** |
+| `building_0504` / `fairbanks_3` | 극한 한랭 | 0.06412 | **0.05882** |
+| `building_0505` / `phoenix_2` | 고온 사막 | 0.02754 | 0.02754 |
+| `building_0506` / `singapore_2` | 고온 다습 열대 | 0.04604 | 0.04604 |
+| **평균** | | 0.049158 | **0.046639** |
+
+### 4.5 시나리오별 변화 (30개)
+
+- 개선 **18/30**, 회귀 12/30
+- 최대 개선: `building_train_1/fairbanks_1` **−0.044972**, `building_train_8/fairbanks_8` −0.006739, `building_train_2/fairbanks_2` −0.003596, `building_train_2/phoenix_6` −0.002133, `building_train_2/denver_8` −0.001646
+- 최대 회귀: `building_train_5/denver_3` **+0.008268**, `building_train_8/atlanta_1` +0.006093, `building_train_5/phoenix_1` +0.005389, `building_train_7/atlanta_8` +0.001829, `building_train_8/denver_6` +0.001789
+
+### 4.6 남은 최악 5개
+
+1. `building_train_1/fairbanks_1` 0.123563 (V8 0.168535 → **−26.7%**, 이제 `fixed_setpoint` 0.14749보다도 우수)
+2. `building_train_8/fairbanks_8` 0.071525
+3. `building_train_1/phoenix_5` 0.057449
+4. `building_train_8/phoenix_4` 0.052727
+5. `building_train_7/phoenix_3` 0.044542
+
+## 5. 산출물
+
+- `ablation_results/kaggle_official30_v4/ablation_results/ablation_summary.csv` — 36롤아웃 원자료
+- `ablation_results/kaggle_official30_v4/ablation_results/official30_results/` — 시나리오별 `summary.json`
+- `ablation_results/kaggle_official30_v4/notebookaf13d60ffe.log` — Kaggle 실행 로그
+- `ablation_results/v8_reference.json` — V8 비교 기준치
+
+## 6. 관찰 및 다음 단계
+
+1. **한랭 개선은 재현되었고, 대가가 명확해졌다.** `fairbanks`가 −14.0%로 내려가며 `fairbanks_1`이 `fixed_setpoint`(0.14749)를 처음 앞섰다. 그 대가로 `atlanta`(+4.4%)·`denver`(+5.3%)가 나빠졌고, 이 둘은 V9의 팬·정압 축소가 온화한 기후에서는 냉방 공기 공급을 과도하게 줄인다는 것을 뜻한다. 순효과는 여전히 이득(−3.03%)이지만, 회귀 12/30은 다음 라운드에서 다뤄야 할 대상이다.
+2. **미공개 일반화도 함께 개선됐다(−5.12%).** 한랭 계열 `minneapolis_1`(−11.0%)·`fairbanks_3`(−8.3%)·`denver_1`(−4.4%)이 골고루 좋아졌고 고온 2개는 변동 없음. 즉 V9는 과적합이 아니라 물리 개선으로 보인다.
+3. **다음 실험 후보**: `use_static_pressure_reset`을 냉방 우선 조건에서만 비활성화(예: `static_pressure_reset_heating_only`와 OAT 게이트 조합)하거나, `reheat_flow_headroom`을 1.35 → 1.1로 낮춰 온화 기후 손실을 줄이는 방향. 회귀 상위 3개(`denver_3`, `atlanta_1`, `phoenix_1`)는 모두 `building_train_5/8`에 몰려 있어 건물 특성(층수·AHU 구성) 의존성도 함께 확인해야 한다.
