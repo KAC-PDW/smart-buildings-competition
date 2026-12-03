@@ -59,6 +59,8 @@ BEST_CONFIG = PolicyConfig(
     cold_reheat_full_k=None,
     use_hws_dp_reset=True,
     gate_cold_temper_on_ahu_on=True,
+    heating_physics_max_oat_k=280.0,
+    heating_physics_min_worst_heat_k=0.0,
 )
 
 
