@@ -129,7 +129,9 @@ Run 5(V8) 이후 남은 단일 약점은 `building_train_1/fairbanks_1`(`0.1685`
 **`0.04497`은 Public LB 점수이며 §4의 `0.036166`과 비교 대상이 아니다.** §4는 공개 개발 30시나리오(`training_set.yaml`) 평균이고, LB는 비공개 시나리오 30개를 채점한다. 같은 정책이 개발셋 0.036166 → LB 0.04497로 약 **+24.3%** 높게 나오며, 이는 두 시나리오 집합이 다르기 때문이다.
 
 확인 사항:
-- 현재 `HEAD`의 `kaggle/submission_notebook.ipynb`는 V9 플래그를 담고 있다(`use_reheat_airflow_match=True`, `reheat_flow_headroom=1.35`, `use_static_pressure_reset=True`, `use_hws_dp_reset=True`, `gate_cold_temper_on_ahu_on=True`, `preheat_margin_k=0.0`). 따라서 커밋 `6afca63` 이후 노트북으로 제출했다면 `0.04497`이 V9의 LB 점수다.
+- 제출물은 **`kaggle/submission_notebook.ipynb`(Internet OFF 자급자족 노트북)** 로 확인됐다. 즉 `0.04497`이 **V9의 Public LB 점수**다.
+- `HEAD`의 `kaggle/submission_notebook.ipynb`는 V9 플래그를 담고 있다(`use_reheat_airflow_match=True`, `reheat_flow_headroom=1.35`, `use_static_pressure_reset=True`, `use_hws_dp_reset=True`, `gate_cold_temper_on_ahu_on=True`, `preheat_margin_k=0.0`).
+- dev→LB 환산 계수: 0.04497 / 0.036166 ≈ **1.243**. 이후 실험에서 개발셋 점수를 볼 때 LB를 대략 이 배수로 가늠할 수 있으나, 시나리오 집합이 바뀌면 계수가 흔들리므로 방향성 판단에만 쓴다.
 - 직전 LB 기록 0.05034는 V8(또는 그 이전) 결과로 보인다. V9가 개발셋에서 −3.03%였으니 LB에서도 소폭 개선된 방향과 일치한다.
 - version 3 제출 2건은 ERROR 상태 — 리더보드 점수에 반영되지 않는다.
 - 앞으로 dev/LB를 섞어 비교하지 않도록, 리포트에는 두 지표를 항상 분리해 기록한다.
