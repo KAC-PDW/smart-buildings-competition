@@ -61,6 +61,13 @@ class PolicyConfig:
     cold_reheat_full_k: float | None = None
     use_hws_dp_reset: bool = False
     gate_cold_temper_on_ahu_on: bool = False
+    # Severity gate shared by the V9 heating physics (airflow match, static and
+    # HWS dp resets). Run 6 showed those resets help deep cold but lose up to
+    # +24% MAE in mild heating, so they are now conditional: fire only below
+    # `heating_physics_max_oat_k` outside air and above
+    # `heating_physics_min_worst_heat_k` of zone shortfall.
+    heating_physics_max_oat_k: float | None = None
+    heating_physics_min_worst_heat_k: float = 0.0
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -384,6 +391,25 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
             return 310.0 + 40.0 * float(np.clip((float(cont[self.water_temp_idx]) + 1.0) * 0.5, 0.0, 1.0))
         return 340.0
 
+    def _heating_physics_active(self, ctrl: dict[str, Any]) -> bool:
+        """Whether the V9 heating physics should act on this AHU right now.
+
+        Run 5 (V8) -> Run 6 (V9) gained 26.7% on the deep-cold Fairbanks cell and
+        lost up to 24% on mild-heating cells, because the airflow match and the
+        pressure resets were unconditionally on. Both thresholds default to
+        "off" so existing configs keep their behaviour.
+        """
+        if (
+            self.cfg.heating_physics_min_worst_heat_k > 0.0
+            and ctrl.get("_last_worst_heat", 0.0) < self.cfg.heating_physics_min_worst_heat_k
+        ):
+            return False
+        if self.cfg.heating_physics_max_oat_k is not None:
+            oat = self._last_oat_k
+            if np.isfinite(oat) and oat >= self.cfg.heating_physics_max_oat_k:
+                return False
+        return True
+
     def get_action(self, obs: np.ndarray) -> dict[str, np.ndarray]:
         oat_k = float(obs[self._primary_oat_idx]) if self._primary_oat_idx is not None else float("nan")
         self._last_oat_k = oat_k
@@ -473,6 +499,8 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
             for ctrl in self.ahu_controllers:
                 if disc[ctrl["run_discrete_idx"]] != 1 or ctrl.get("_last_err", 0.0) <= 0.0:
                     continue
+                if not self._heating_physics_active(ctrl):
+                    continue
                 # Heating mode: keep cooling coil off (305 K setpoint).
                 cont[ctrl["temp_idx"]] = 1.0
                 p_idx = ctrl.get("pressure_idx")
@@ -531,6 +559,8 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
                     continue
                 if self.cfg.static_pressure_reset_heating_only and ctrl.get("_last_err", 0.0) <= 0.0:
                     continue
+                if not self._heating_physics_active(ctrl):
+                    continue
                 p_cur = max(200.0, (float(cont[p_idx]) + 1.0) * 0.5 * 2000.0)
                 d_entries = []
                 d_max = 0.0
@@ -570,6 +600,7 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
 
         if (
             self.cfg.use_hws_dp_reset
+            and any(self._heating_physics_active(ctrl) for ctrl in self.ahu_controllers)
             and self.water_pressure_idx is not None
             and 0 <= self.water_discrete_idx < self.n_discrete
             and disc[self.water_discrete_idx] == 1

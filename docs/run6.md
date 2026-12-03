@@ -110,9 +110,13 @@ Run 5(V8) 이후 남은 단일 약점은 `building_train_1/fairbanks_1`(`0.1685`
 
 ## 6. 관찰 및 다음 단계
 
-1. **한랭 개선은 재현되었고, 대가가 명확해졌다.** `fairbanks`가 −14.0%로 내려가며 `fairbanks_1`이 `fixed_setpoint`(0.14749)를 처음 앞섰다. 그 대가로 `atlanta`(+4.4%)·`denver`(+5.3%)가 나빠졌고, 이 둘은 V9의 팬·정압 축소가 온화한 기후에서는 냉방 공기 공급을 과도하게 줄인다는 것을 뜻한다. 순효과는 여전히 이득(−3.03%)이지만, 회귀 12/30은 다음 라운드에서 다뤄야 할 대상이다.
-2. **미공개 일반화도 함께 개선됐다(−5.12%).** 한랭 계열 `minneapolis_1`(−11.0%)·`fairbanks_3`(−8.3%)·`denver_1`(−4.4%)이 골고루 좋아졌고 고온 2개는 변동 없음. 즉 V9는 과적합이 아니라 물리 개선으로 보인다.
-3. **다음 실험 후보**: `use_static_pressure_reset`을 냉방 우선 조건에서만 비활성화(예: `static_pressure_reset_heating_only`와 OAT 게이트 조합)하거나, `reheat_flow_headroom`을 1.35 → 1.1로 낮춰 온화 기후 손실을 줄이는 방향. 회귀 상위 3개(`denver_3`, `atlanta_1`, `phoenix_1`)는 모두 `building_train_5/8`에 몰려 있어 건물 특성(층수·AHU 구성) 의존성도 함께 확인해야 한다.
+1. **한랭 개선은 재현되었고, 대가가 명확해졌다.** `fairbanks`가 −14.0%로 내려가며 `fairbanks_1`이 `fixed_setpoint`(0.14749)를 처음 앞섰다. 그 대가로 `atlanta`(+4.4%)·`denver`(+5.3%)가 나빠졌다. 원인은 냉방이 아니라 **난방 경로**다: V9의 재열 공기량 정합은 AHU 정압 상한을 `r_max`로 잡는데, 실제 유입 풍량은 존별 밸브 개도의 합(≈`Σr_j`, 약 10존)에 비례하므로 `reheat_flow_headroom=1.35`가 이를 덮지 못하면 팬 상한이 걸려 **모든 존의 풍량이 함께 줄고** 부분부하 난방에서 부족해진다. 정압 리셋은 `static_pressure_reset_heating_only`로 이미 난방에만 걸려 있으므로 "냉방 공기 축소"라는 이전 서술은 틀렸다. 또한 회귀/개선은 기후만으로 갈리지 않고 **건물×난방강도 상호작용**이 지배적이다(존/AHU 비율은 전 건물 9~10, 층수 상관 r≈0.07).
+2. **주의: 개선의 대부분이 한 셀이다.** `fairbanks_1`을 제외한 나머지 29개는 V8 대비 **+1.16% 악화**(0.032772 → 0.033152)다. 18/30 개선에는 |Δ|≤1.1e-4인 셀 4개(완전 동일 1개 포함)가 섞여 있어 "18개 개선"은 실제보다 후하게 읽힌다.
+
+3. **미공개 일반화도 함께 개선됐다(−5.12%).** 한랭 계열 `minneapolis_1`(−11.0%)·`fairbanks_3`(−8.3%)·`denver_1`(−4.4%)이 골고루 좋아졌고 고온 2개는 변동 없음. 즉 V9는 과적합이 아니라 물리 개선으로 보인다.
+4. **다음 실험 후보**: `use_static_pressure_reset`을 냉방 우선 조건에서만 비활성화(예: `static_pressure_reset_heating_only`와 OAT 게이트 조합)하거나, `reheat_flow_headroom`을 1.35 → 1.1로 낮춰 온화 기후 손실을 줄이는 방향. 회귀 상위 3개(`denver_3`, `atlanta_1`, `phoenix_1`)는 모두 `building_train_5/8`에 몰려 있어 건물 특성 의존성도 함께 확인해야 한다.
+
+5. **재현성 메모**: `unseen_diverse` 6개 중 로컬에 시나리오 디렉터리가 남아 있는 것은 `building_0500`·`0501`뿐이다(`smart_buildings/extra_test_scenarios/`는 gitignore). 나머지 4개(`0502`, `0504`, `0505`, `0506`)는 재생성해야 재현되며, 이번 수치는 Kaggle 산출물의 `ablation_summary.csv`·`official30_results/*/summary.json`을 근거로 한다.
 
 ## 7. 리더보드(Public LB) 확인
 
