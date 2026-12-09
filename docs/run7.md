@@ -71,7 +71,7 @@ V10은 V9 파라미터 44개를 그대로 두고 `BEST_CONFIG`에 **`heating_phy
 ## 4. 산출물
 
 - `ablation_results/kaggle_run_v10/ablation_results/ablation_summary.csv` — 36롤아웃 원자료 (gitignore, 미커밋)
-- `kaggle/submission_notebook.ipynb` — V10 `BEST_CONFIG` 반영 자급자족 제출 노트북 (1,697줄, 커밋됨)
+- `kaggle/submission_notebook.ipynb` — V10 `BEST_CONFIG` 반영 자급자족 제출 노트북 (1,735줄, 커밋됨)
 
 ## 5. 관찰 및 다음 단계
 

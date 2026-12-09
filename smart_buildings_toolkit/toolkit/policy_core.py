@@ -68,6 +68,11 @@ class PolicyConfig:
     # `heating_physics_min_worst_heat_k` of zone shortfall.
     heating_physics_max_oat_k: float | None = None
     heating_physics_min_worst_heat_k: float = 0.0
+    # How zone reheat openings size the AHU pressure cap in airflow matching:
+    # "max" (V9/V10 behaviour, worst zone), "mean" (average opening) or
+    # "sum" (total opening, ~zone count x mean). Run 7 follow-up: the cap
+    # should track admitted flow, which scales with all zones, not the worst.
+    reheat_flow_cap_mode: str = "max"
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -532,7 +537,13 @@ class GeneralizedHVACPolicy(PIDWaterResetPolicy):
                 r_max = max(r_vals) if r_vals else 0.0
                 if r_max <= 1e-4:
                     continue
-                f_ahu_max = min(1.0, r_max * f_star)
+                if self.cfg.reheat_flow_cap_mode == "mean":
+                    r_cap = sum(r_vals) / len(r_vals)
+                elif self.cfg.reheat_flow_cap_mode == "sum":
+                    r_cap = sum(r_vals)
+                else:
+                    r_cap = r_max
+                f_ahu_max = min(1.0, r_cap * f_star)
                 p_cap = float(np.clip(2000.0 * f_ahu_max * f_ahu_max, 200.0, 2000.0))
                 p_cur = max(200.0, (float(cont[p_idx]) + 1.0) * 0.5 * 2000.0)
                 if p_cur > p_cap:
