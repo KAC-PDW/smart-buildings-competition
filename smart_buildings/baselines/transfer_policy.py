@@ -17,7 +17,7 @@ from toolkit.policy_core import GeneralizedHVACPolicy, PolicyConfig
 BEST_CONFIG = PolicyConfig(
     kp=0.5,
     ki=0.02,
-    kd=0.1,
+    kd=0.2,
     zone_damper_full_k=2.0,
     reheat_full_k=1.5,
     reset_full_k=3.0,
