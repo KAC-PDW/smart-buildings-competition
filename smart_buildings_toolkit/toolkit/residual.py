@@ -15,7 +15,7 @@ from __future__ import annotations
 import numpy as np
 
 AHU_FEATURES = 6  # oat_norm, last_err, zone_spread, damper_mean, heat_frac, water_norm
-GLOBAL_FEATURES = 4  # oat_norm, mean_abs_err, phase_sin, phase_cos
+GLOBAL_FEATURES = 7  # oat_norm, mean_abs_err, phase_sin, phase_cos, comfort_now, comfort_soon, occupants
 N_AHU_OUT = 3  # temp, pressure, recirculation deltas
 N_GLOBAL_OUT = 2  # water temp, water pressure deltas
 N_PARAMS = (AHU_FEATURES + 1) * N_AHU_OUT + (GLOBAL_FEATURES + 1) * N_GLOBAL_OUT
@@ -38,6 +38,13 @@ class LinearResidual:
         w_g = self.weights[(AHU_FEATURES + 1) * N_AHU_OUT :].reshape(GLOBAL_FEATURES + 1, N_GLOBAL_OUT)
         self.w_g, self.b_g = w_g[:-1], w_g[-1]
         self._step = 0
+        names = list(getattr(policy, "field_names", []) or [])
+        self._comfort_now_idx = next(
+            (i for i, n in enumerate(names) if "comfort_mode_now" in n), None
+        )
+        self._occupants_idx = next(
+            (i for i, n in enumerate(names) if "num_occupant" in n), None
+        )
 
     def set_weights(self, vec: np.ndarray) -> None:
         self.weights = np.asarray(vec, dtype=np.float64).reshape(-1)
@@ -97,12 +104,21 @@ class LinearResidual:
                 if idx is not None:
                     delta[idx] += d
 
+        def _flag(idx) -> float:
+            if idx is None:
+                return 0.0
+            v = float(obs[idx])
+            return float(np.clip(v, -1.5, 1.5)) if np.isfinite(v) else 0.0
+
         g_feats = np.array(
             [
                 oat_primary,
                 float(np.mean(abs_errs)) if abs_errs else 0.0,
                 float(np.sin(phase)),
                 float(np.cos(phase)),
+                _flag(self._comfort_now_idx),
+                _flag(getattr(p, "_comfort_soon_idx", None)),
+                _flag(self._occupants_idx),
             ]
         )
         g_out = np.clip(g_feats @ self.w_g + self.b_g, -DELTA_CLIP, DELTA_CLIP)
