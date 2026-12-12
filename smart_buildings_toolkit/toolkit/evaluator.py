@@ -62,6 +62,7 @@ def run_rollout(
     config: PolicyConfig | None = None,
     record_oat: bool = False,
     arm_label: str | None = None,
+    residual_factory=None,
 ) -> tuple[ScenarioResult, np.ndarray | None]:
     env = load_hybrid_environment(config_dir / "config.gin")
     meta = create_building_meta_data(env, config_dir)
@@ -69,6 +70,8 @@ def run_rollout(
 
     forecaster.reset()
     policy = GeneralizedHVACPolicy(meta, action_spec, config=config, forecaster=forecaster)
+    if residual_factory is not None:
+        policy.residual_fn = residual_factory(policy)
 
     obs = reset_env(env)
     total_reward = 0.0
