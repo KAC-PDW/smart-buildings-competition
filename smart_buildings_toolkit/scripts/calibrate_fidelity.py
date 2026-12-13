@@ -90,12 +90,23 @@ def main() -> None:
     scores: dict[tuple[int, int], list[float]] = {}
     partial_path = REPO_ROOT / "ablation_results" / "fidelity_calibration_partial.jsonl"
     partial_path.parent.mkdir(parents=True, exist_ok=True)
-    with partial_path.open("w", encoding="utf-8") as pf, ProcessPoolExecutor(max_workers=args.workers) as ex:
+    done: dict[tuple[int, str, int], float] = {}
+    if partial_path.exists():
+        for line in partial_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                done[(r["wi"], r["scen"], r["steps"])] = r["mae"]
+    for (wi, scen_rel, steps), mae in done.items():
+        scores.setdefault((wi, steps), []).append(mae)
+    total = len(tasks)
+    tasks = [t for t in tasks if (t[0], t[1], t[3]) not in done]
+    print(f"resuming: {len(done)} done, {len(tasks)} remaining of {total}")
+    with partial_path.open("a", encoding="utf-8") as pf, ProcessPoolExecutor(max_workers=args.workers) as ex:
         for i, (wi, scen_rel, steps, mae) in enumerate(ex.map(_one, tasks)):
             scores.setdefault((wi, steps), []).append(mae)
             pf.write(json.dumps({"wi": wi, "scen": scen_rel, "steps": steps, "mae": mae}) + "\n")
             pf.flush()
-            print(f"[{i + 1}/{len(tasks)}] {scen_rel} steps={steps} mae={mae:.5f}", flush=True)
+            print(f"[{len(done) + i + 1}/{total}] {scen_rel} steps={steps} mae={mae:.5f}", flush=True)
 
     both = [i for i in range(len(weight_sets)) if (i, 1440) in scores and (i, 8640) in scores]
     lo = np.array([np.mean(scores[(i, 1440)]) for i in both])
