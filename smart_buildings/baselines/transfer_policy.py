@@ -1,4 +1,4 @@
-"""Auto-generated TransferPolicy from validated PolicyConfig."""
+"""Auto-generated TransferPolicy from validated OptiThermConfig."""
 
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,56 +12,31 @@ if str(_TOOLKIT_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLKIT_DIR))
 
 from toolkit.forecasters import NoForecast, PeriodicHeuristicForecaster
-from toolkit.policy_core import GeneralizedHVACPolicy, PolicyConfig
+from toolkit.optitherm import OptiThermConfig, OptiThermPolicy
 
-BEST_CONFIG = PolicyConfig(
-    kp=0.5,
-    ki=0.02,
-    kd=0.1,
-    zone_damper_full_k=2.0,
-    reheat_full_k=1.5,
-    reset_full_k=3.0,
-    reset_effort_quantile=0.5,
-    worst_zone_guard_k=3.0,
-    use_sensor_band=True,
-    fix_hws_cooling_bug=True,
-    precool_trigger_delta_k=6.0,
-    precool_margin_k=1.0,
-    preheat_trigger_delta_k=15.0,
-    preheat_margin_k=0.0,
-    pre_window_hours=3,
-    fix_sensor_band_precond=True,
-    fix_hws_pump_demand_check=True,
-    worst_zone_guard_heat_k=999.0,
-    enable_cold_hws_boost=True,
-    cold_oat_hws_floor_start_k=273.15,
-    cold_oat_hws_floor_full_k=253.15,
-    use_continuous_precond=True,
-    precool_ramp_start_delta_k=-1.0,
-    preheat_ramp_start_delta_k=5.0,
-    adaptive_eco_cap=False,
-    eco_cap_hot_oat_margin_k=2.0,
-    eco_cap_cold_oat_k=263.15,
-    use_soft_heat_guard=True,
-    soft_heat_guard_deadband_k=1.5,
-    soft_heat_guard_max_oat_delta_k=4.0,
-    soft_heat_guard_min_w=0.35,
-    soft_heat_guard_ramp_lo_k=2.0,
-    soft_heat_guard_ramp_hi_k=4.5,
-    use_heat_pressure_scaling=True,
-    heat_pressure_min_scale=0.35,
-    use_continuous_eco_cap=True,
-    cold_temper_margin_k=0.35,
-    use_static_pressure_reset=True,
-    static_pressure_reset_heating_only=True,
-    use_reheat_airflow_match=True,
-    reheat_flow_headroom=1.1,
-    cold_reheat_full_k=None,
-    use_hws_dp_reset=True,
-    gate_cold_temper_on_ahu_on=True,
-    heating_physics_max_oat_k=280.0,
-    heating_physics_min_worst_heat_k=0.0,
-    reheat_flow_cap_mode='mean',
+BEST_CONFIG = OptiThermConfig(
+    cool_margin_k=0.191928,
+    heat_margin_k=0.195797,
+    deriv_lookahead_steps=0.316231,
+    cool_flow_gain=0.782366,
+    heat_flow_gain=0.535237,
+    cool_int_gain=0.324417,
+    heat_int_gain=0.268281,
+    int_decay_in_band=0.075285,
+    min_flow_deadband=0.007766,
+    reheat_flow_headroom=0.986636,
+    reheat_valve_overdrive=1.153319,
+    min_hws_dp_frac=0.02,
+    hws_min_temp_k=335.0,
+    cold_temper_band_k=0.81414,
+    hot_oat_heat_gate_k=4.0,
+    use_early_departure_shutoff=True,
+    precond_heat_ramp_kph=4.340172,
+    precond_cool_ramp_kph=4.524577,
+    precond_lead_h=0.214896,
+    max_precond_hours=3.0,
+    tou_precool_depth_k=0.04334,
+    econ_margin_k=0.1,
 )
 
 
@@ -70,7 +45,7 @@ class TransferPolicy:
 
     def __init__(self, building_meta_data: Mapping[str, Any], action_spec: Any) -> None:
         fc = PeriodicHeuristicForecaster() if True else NoForecast()
-        self._impl = GeneralizedHVACPolicy(
+        self._impl = OptiThermPolicy(
             building_meta_data, action_spec, config=BEST_CONFIG, forecaster=fc
         )
 
