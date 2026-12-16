@@ -18,14 +18,9 @@ import numpy as np
 
 from toolkit.forecasters import BaseOATForecaster, PeriodicHeuristicForecaster
 
-_SUPPLY_AIR_MIN_K = 285.0
-_SUPPLY_AIR_MAX_K = 305.0
 _STATIC_PRESSURE_MIN_PA = 200.0
-_STATIC_PRESSURE_MAX_PA = 2000.0
 _ECON_K_PER_PA = 0.00322
 _MAX_DISCHARGE_K = 308.15
-_WATER_MIN_K = 310.0
-_WATER_MAX_K = 350.0
 _COIL_CAP_RATIO = 0.23266
 
 
@@ -33,31 +28,54 @@ _COIL_CAP_RATIO = 0.23266
 class OptiThermConfig:
     """Physically meaningful, serializable parameters for OptiThermPolicy."""
 
-    cool_margin_k: float = 0.15
-    heat_margin_k: float = 0.15
-    deriv_lookahead_steps: float = 0.25
+    cool_margin_k: float = 0.191928
+    heat_margin_k: float = 0.195797
+    deriv_lookahead_steps: float = 0.316231
 
-    cool_flow_gain: float = 1.00
-    heat_flow_gain: float = 1.00
-    cool_int_gain: float = 0.35
-    heat_int_gain: float = 0.35
-    int_decay_in_band: float = 0.12
-    min_flow_deadband: float = 0.015
+    cool_flow_gain: float = 0.782366
+    heat_flow_gain: float = 0.535237
+    cool_int_gain: float = 0.324417
+    heat_int_gain: float = 0.268281
+    int_decay_in_band: float = 0.075285
+    min_flow_deadband: float = 0.007766
 
-    reheat_flow_headroom: float = 1.05
-    reheat_valve_overdrive: float = 1.10
+    reheat_flow_headroom: float = 0.986636
+    reheat_valve_overdrive: float = 1.153319
     min_hws_dp_frac: float = 0.02
     hws_min_temp_k: float = 335.0
-    cold_temper_band_k: float = 0.80
+    cold_temper_band_k: float = 0.81414
     hot_oat_heat_gate_k: float = 4.0
 
     use_early_departure_shutoff: bool = True
-    precond_heat_ramp_kph: float = 4.0
-    precond_cool_ramp_kph: float = 5.0
-    precond_lead_h: float = 0.25
+    precond_heat_ramp_kph: float = 7.5
+    precond_cool_ramp_kph: float = 8.0
+    precond_lead_h: float = 0.08
     max_precond_hours: float = 3.0
-    tou_precool_depth_k: float = 0.25
+    tou_precool_depth_k: float = 0.04334
     econ_margin_k: float = 0.10
+
+    evening_coast_h: float = 0.75
+
+    use_dynamic_boiler: bool = True
+    hws_temp_margin_k: float = 6.0
+    boiler_discharge_h: float = 1.50
+
+    use_smith_predictor: bool = True
+    smith_rls_forgetting: float = 0.97
+    smith_blend: float = 0.7
+    smith_init_alpha: float = 0.45
+    drift_ff_weight: float = 0.8
+
+    precond_boiler_lead_h: float = 0.0
+    precond_boiler_target_k: float = 342.0
+    use_batch_pulse: bool = False
+    wake_margin_heat_k: float = 0.15
+    wake_margin_cool_k: float = 0.15
+    batch_charge_depth_k: float = 0.45
+    use_exact_free_econ: bool = True
+    use_exact_water_loop: bool = False
+    hws_pump_opt_temp_k: float = 340.0
+    tou_precool_start_h: float = 0.0
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,6 +121,17 @@ class OptiThermPolicy:
         self._z_mean = float(z_norm["sample_mean"])
         self._z_std = float(z_norm["sample_std"])
 
+        act_norm = building_meta_data.get("action_normalization_metadata", {}) or {}
+        self._sat_min_k, self._sat_max_k = self._extract_bounds(
+            act_norm, "supply_air_temperature_setpoint", 285.0, 305.0
+        )
+        _, self._sp_max_pa = self._extract_bounds(
+            act_norm, "supply_air_static_pressure_setpoint", 0.0, 2000.0
+        )
+        self._water_min_k, self._water_max_k = self._extract_bounds(
+            act_norm, "supply_water_temperature_setpoint", 310.0, 350.0
+        )
+
         name_to_idx = {n: i for i, n in enumerate(self.field_names)}
         self._hod_sin_idx = name_to_idx["hod_sin_000"]
         self._hod_cos_idx = name_to_idx["hod_cos_000"]
@@ -119,6 +148,18 @@ class OptiThermPolicy:
         self._build_ahu_mapping(name_to_idx)
         self.forecaster = forecaster or PeriodicHeuristicForecaster()
         self.reset()
+
+    @staticmethod
+    def _extract_bounds(
+        act_norm: Mapping[str, Any], key_substr: str, default_lo: float, default_hi: float
+    ) -> tuple[float, float]:
+        for k, v in act_norm.items():
+            if key_substr in k and isinstance(v, Mapping):
+                lo = float(v.get("min_native_value", default_lo))
+                hi = float(v.get("max_native_value", default_hi))
+                if np.isfinite(lo) and np.isfinite(hi) and hi > lo:
+                    return lo, hi
+        return default_lo, default_hi
 
     @staticmethod
     def _numeric_suffix(name: str) -> int:
@@ -171,7 +212,11 @@ class OptiThermPolicy:
 
     def reset(self) -> None:
         self.forecaster.reset()
-        self._prev_temps: dict[int, float] = {}
+        self._prev_y: dict[int, float] = {}
+        self._prev_teff: dict[int, float] = {}
+        self._u_prev1: dict[int, float] = {}
+        self._u_prev2: dict[int, float] = {}
+        self._rls_theta: dict[int, np.ndarray] = {}
         self._int_cool: dict[int, float] = {}
         self._int_heat: dict[int, float] = {}
         self._seen_occ_today: bool = False
@@ -213,6 +258,24 @@ class OptiThermPolicy:
         if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
             return fallback
         return lo, hi
+
+    def _update_rls(self, t_idx: int, dy: float, u2: float) -> np.ndarray:
+        theta = self._rls_theta.get(t_idx)
+        if theta is None:
+            theta = np.array([0.0, self.cfg.smith_init_alpha], dtype=np.float64)
+        drift_j = float(theta[0])
+        alpha_j = float(theta[1])
+        if abs(u2) < 0.05:
+            drift_j = float(np.clip(0.80 * drift_j + 0.20 * dy, -1.2, 1.2))
+        else:
+            err = dy - (drift_j + alpha_j * u2)
+            denom = 1.0 + u2 * u2
+            drift_j = float(np.clip(drift_j + 0.12 * err / denom, -1.2, 1.2))
+            if abs(u2) >= 0.5:
+                alpha_j = float(np.clip(alpha_j + 0.12 * err * u2 / denom, 0.05, 1.80))
+        theta = np.array([drift_j, alpha_j], dtype=np.float64)
+        self._rls_theta[t_idx] = theta
+        return theta
 
     def get_action(self, obs: np.ndarray) -> dict[str, np.ndarray]:
         cont = np.full(self.n_continuous, -1.0, dtype=np.float32)
@@ -259,23 +322,54 @@ class OptiThermPolicy:
         h_to = self._hours_to_next_workday_start(h_exact, day)
         is_holiday_morning = (0.0 < h_to <= 1.0) and (not cm_soon)
 
-        all_temps: dict[int, float] = {}
+        all_y: dict[int, float] = {}
+        all_teff: dict[int, float] = {}
         all_dtemps: dict[int, float] = {}
         for ctrl in self.ahu_controllers:
             for _, t_idx, _, _, _, _ in ctrl["zones"]:
-                t_val = self._denorm_temp(obs[t_idx])
-                all_temps[t_idx] = t_val
-                prev = self._prev_temps.get(t_idx, t_val)
-                all_dtemps[t_idx] = float(np.clip(t_val - prev, -1.5, 1.5))
+                y_val = self._denorm_temp(obs[t_idx])
+                all_y[t_idx] = y_val
+                if self.cfg.use_smith_predictor:
+                    if t_idx in self._prev_y and t_idx in self._u_prev2:
+                        dy = float(np.clip(y_val - self._prev_y[t_idx], -2.5, 2.5))
+                        theta = self._update_rls(t_idx, dy, self._u_prev2[t_idx])
+                    else:
+                        theta = self._rls_theta.get(
+                            t_idx, np.array([0.0, self.cfg.smith_init_alpha], dtype=np.float64)
+                        )
+                    if t_idx in self._u_prev1:
+                        delta_pred = float(np.clip(theta[0] + theta[1] * self._u_prev1[t_idx], -2.5, 2.5))
+                        t_eff = y_val + self.cfg.smith_blend * delta_pred
+                    else:
+                        t_eff = y_val
+                else:
+                    t_eff = y_val
+                all_teff[t_idx] = t_eff
+                prev_te = self._prev_teff.get(t_idx, t_eff)
+                all_dtemps[t_idx] = float(np.clip(t_eff - prev_te, -1.5, 1.5))
+
+        u_curr: dict[int, float] = {t_idx: 0.0 for t_idx in all_y}
 
         in_precond = (not is_active) and (
             cm_soon or (not is_holiday_morning and 1.0 < h_to <= self.cfg.max_precond_hours)
         )
         if (not is_active) and (not in_precond):
-            self._prev_temps = all_temps
+            self._u_prev2 = self._u_prev1
+            self._u_prev1 = u_curr
+            self._prev_y = all_y
+            self._prev_teff = all_teff
             self._int_cool.clear()
             self._int_heat.clear()
             return {"continuous_action": cont, "discrete_action": disc}
+
+        rem_day_h = max(0.0, float(self.evening_start_hour) - h_exact) if is_active else 9.0
+        if self.cfg.evening_coast_h > 1e-4 and is_active:
+            ev_scale = float(np.clip(rem_day_h / self.cfg.evening_coast_h, 0.0, 1.0))
+            cool_margin_eff = max(0.02, self.cfg.cool_margin_k * ev_scale)
+            heat_margin_eff = max(0.02, self.cfg.heat_margin_k * ev_scale)
+        else:
+            cool_margin_eff = self.cfg.cool_margin_k
+            heat_margin_eff = self.cfg.heat_margin_k
 
         hot_day_forecast = (
             forecast is not None
@@ -285,20 +379,23 @@ class OptiThermPolicy:
         tou_precool_active = (
             hot_day_forecast
             and day < 5
-            and (h_exact < 11.5)
+            and (self.cfg.tou_precool_start_h <= h_exact < 11.5)
             and (is_active or (in_precond and h_to <= 2.0))
         )
 
         tw_act = self._current_water_temp_k(obs)
         oat_allows_heat = (not np.isfinite(oat_k)) or (oat_k < c_lo - self.cfg.hot_oat_heat_gate_k)
         active_reheat_entries: list[tuple[int, float]] = []
+        zone_heating_info: list[tuple[int, float, float, float, float]] = []
+        max_req_tw = self._water_min_k
+        sat_span = max(1.0, self._sat_max_k - self._sat_min_k)
 
         for ctrl in self.ahu_controllers:
             zones = ctrl["zones"]
             if not zones:
                 continue
 
-            z_temps: list[float] = [all_temps[t_idx] for _, t_idx, _, _, _, _ in zones]
+            z_temps: list[float] = [all_teff[t_idx] for _, t_idx, _, _, _, _ in zones]
             z_los: list[float] = []
             z_his: list[float] = []
             for _, _, h_sp_idx, c_sp_idx, _, _ in zones:
@@ -312,7 +409,7 @@ class OptiThermPolicy:
             t_ret = float(np.mean(z_temps))
             t_oat = float(obs[ctrl["oat_idx"]]) if ctrl.get("oat_idx") is not None else oat_k
             has_oat = bool(np.isfinite(t_oat))
-            t_mix_07 = (0.7 * t_ret + 0.3 * t_oat) if has_oat else 285.0
+            t_mix_07 = (0.7 * t_ret + 0.3 * t_oat) if has_oat else self._sat_min_k
             f_coil_est = float(
                 np.clip(
                     _COIL_CAP_RATIO
@@ -328,21 +425,70 @@ class OptiThermPolicy:
             fh_list: list[float] = []
 
             if is_active:
+                batch_cool_shift = 0.0
+                batch_heat_shift = 0.0
+                if self.cfg.use_batch_pulse:
+                    need_cool_wake = False
+                    need_heat_wake = False
+                    for (_, t_idx, _, _, _, _), t_j, lo_j, hi_j in zip(zones, z_temps, z_los, z_his):
+                        drift_j = (
+                            float(self._rls_theta[t_idx][0])
+                            if (self.cfg.use_smith_predictor and t_idx in self._rls_theta)
+                            else 0.0
+                        )
+                        t_off = t_j + self.cfg.drift_ff_weight * drift_j
+                        if t_off > hi_j - self.cfg.wake_margin_cool_k or t_j > hi_j - self.cfg.wake_margin_cool_k:
+                            need_cool_wake = True
+                        can_heat_w = oat_allows_heat or (t_j < lo_j - 4.0)
+                        if can_heat_w and (
+                            t_off < lo_j + self.cfg.wake_margin_heat_k or t_j < lo_j + self.cfg.wake_margin_heat_k
+                        ):
+                            need_heat_wake = True
+                    if not need_cool_wake and not need_heat_wake:
+                        for _, t_idx, _, _, _, _ in zones:
+                            self._int_cool[t_idx] = 0.0
+                            self._int_heat[t_idx] = 0.0
+                        continue
+                    mild_scale = (
+                        float(np.clip(1.0 - max(0.0, abs(t_ret - t_oat) - 10.0) / 35.0, 0.35, 1.0))
+                        if has_oat
+                        else 0.7
+                    )
+                    ev_s = (
+                        float(np.clip(rem_day_h / self.cfg.evening_coast_h, 0.0, 1.0))
+                        if self.cfg.evening_coast_h > 1e-4
+                        else 1.0
+                    )
+                    charge_k = self.cfg.batch_charge_depth_k * ev_s * mild_scale
+                    if need_cool_wake and not need_heat_wake:
+                        batch_cool_shift = charge_k
+                    elif need_heat_wake and not need_cool_wake:
+                        batch_heat_shift = charge_k
+
                 for (_, t_idx, _, _, _, _), t_j, lo_j, hi_j in zip(zones, z_temps, z_los, z_his):
                     dt_j = all_dtemps[t_idx]
-                    hi_ref = max(
-                        lo_j + 0.5,
-                        hi_j - self.cfg.cool_margin_k - (self.cfg.tou_precool_depth_k if tou_precool_active else 0.0),
+                    drift_j = (
+                        float(self._rls_theta[t_idx][0])
+                        if (self.cfg.use_smith_predictor and t_idx in self._rls_theta)
+                        else 0.0
                     )
-                    lo_ref = min(hi_j - 0.5, lo_j + self.cfg.heat_margin_k)
-                    t_pred = t_j + self.cfg.deriv_lookahead_steps * dt_j
-                    dt_c = max(2.0, t_j - _SUPPLY_AIR_MIN_K)
+                    hi_ref = max(
+                        lo_j + 0.15,
+                        hi_j
+                        - cool_margin_eff
+                        - batch_cool_shift
+                        - (self.cfg.tou_precool_depth_k if tou_precool_active else 0.0),
+                    )
+                    lo_ref = min(hi_j - 0.15, lo_j + heat_margin_eff + batch_heat_shift)
+                    t_pred = t_j + self.cfg.drift_ff_weight * drift_j + self.cfg.deriv_lookahead_steps * dt_j
+                    t_int_ref = t_j + 0.5 * self.cfg.drift_ff_weight * drift_j
+                    dt_c = max(2.0, t_j - self._sat_min_k)
                     dt_h = max(2.0, _MAX_DISCHARGE_K - t_j)
 
                     if t_j < lo_j + 0.4:
                         ic = 0.0
                     else:
-                        ec_s = t_j - hi_ref
+                        ec_s = t_int_ref - hi_ref
                         if ec_s >= 0.0:
                             ic = min(0.95, self._int_cool.get(t_idx, 0.0) + self.cfg.cool_int_gain * ec_s / dt_c)
                         else:
@@ -357,7 +503,7 @@ class OptiThermPolicy:
                     if (not can_heat) or (t_j > hi_j - 0.4):
                         ih = 0.0
                     else:
-                        eh_s = lo_ref - t_j
+                        eh_s = lo_ref - t_int_ref
                         if eh_s >= 0.0:
                             ih = min(f_coil_est, self._int_heat.get(t_idx, 0.0) + self.cfg.heat_int_gain * eh_s / dt_h)
                         else:
@@ -399,11 +545,17 @@ class OptiThermPolicy:
                 )
                 tgt_hi_now = tgt_hi_base + self.cfg.precond_cool_ramp_kph * rem_h
                 for (_, t_idx, _, _, _, _), t_j in zip(zones, z_temps):
-                    dt_c = max(2.0, t_j - _SUPPLY_AIR_MIN_K)
+                    drift_j = (
+                        float(self._rls_theta[t_idx][0])
+                        if (self.cfg.use_smith_predictor and t_idx in self._rls_theta)
+                        else 0.0
+                    )
+                    t_p = t_j + self.cfg.drift_ff_weight * drift_j
+                    dt_c = max(2.0, t_j - self._sat_min_k)
                     dt_h = max(2.0, _MAX_DISCHARGE_K - t_j)
                     can_heat = oat_allows_heat or (t_j < c_lo - 4.0)
-                    eh = tgt_lo_now - t_j
-                    ec = t_j - tgt_hi_now
+                    eh = tgt_lo_now - t_p
+                    ec = t_p - tgt_hi_now
 
                     if can_heat and eh > 0.0:
                         ih = min(f_coil_est, self._int_heat.get(t_idx, 0.0) + self.cfg.heat_int_gain * eh / dt_h)
@@ -439,50 +591,112 @@ class OptiThermPolicy:
             r_idx_ahu = ctrl.get("recirc_idx")
 
             if any_cool and not any_heat:
-                use_econ = has_oat and (t_oat < t_ret - (_STATIC_PRESSURE_MIN_PA * _ECON_K_PER_PA + self.cfg.econ_margin_k))
-                if use_econ:
-                    t_sup_tgt = max(_SUPPLY_AIR_MIN_K, min(t_ret - 4.0, min(z_his) - 3.0))
-                    oa_frac = float(np.clip((t_ret - t_sup_tgt) / max(0.5, t_ret - t_oat), 0.3, 1.0))
-                    recirc = 1.0 - oa_frac
-                    t_mix = recirc * t_ret + oa_frac * t_oat
-                    if t_oat > t_sup_tgt:
-                        t_sup = _SUPPLY_AIR_MIN_K
-                        cont[ctrl["temp_idx"]] = -1.0
-                    else:
-                        t_sup = t_mix
-                        cont[ctrl["temp_idx"]] = 1.0
-                    if r_idx_ahu is not None:
-                        cont[r_idx_ahu] = np.float32(2.0 * recirc - 1.0)
-                else:
-                    t_sup = _SUPPLY_AIR_MIN_K
-                    cont[ctrl["temp_idx"]] = -1.0
-                    if r_idx_ahu is not None:
-                        cont[r_idx_ahu] = 1.0
+                if self.cfg.use_exact_free_econ and has_oat:
+                    f_mech_max = max(fc_list) if fc_list else 0.0
+                    p_mech = float(
+                        np.clip(self._sp_max_pa * f_mech_max * f_mech_max, _STATIC_PRESSURE_MIN_PA, self._sp_max_pa)
+                    )
+                    r_mech = 0.0 if (t_oat < t_ret - p_mech / 310.0) else 0.7
+                    t_mix_m = r_mech * t_ret + (1.0 - r_mech) * t_oat
+                    sp_m = float(np.sqrt(p_mech / self._sp_max_pa))
+                    q_mech = sum(max(0.1 * sp_m, f) for f in fc_list)
+                    p_elec_mech = (
+                        q_mech * p_mech * (2.0 - r_mech) / 0.9
+                        + q_mech * 1206.0 * max(0.0, t_mix_m - self._sat_min_k) / 3.5
+                    )
 
-                if t_sup > _SUPPLY_AIR_MIN_K + 0.2:
-                    f_vals = [
-                        float(np.clip(fc * (tj - _SUPPLY_AIR_MIN_K) / max(2.0, tj - t_sup), 0.0, 1.0))
-                        if fc > 1e-4
-                        else 0.0
-                        for fc, tj in zip(fc_list, z_temps)
-                    ]
+                    used_free_econ = False
+                    active_cool_temps = [tj for fc, tj in zip(fc_list, z_temps) if fc > 1e-4]
+                    if active_cool_temps and t_oat < min(active_cool_temps) - 1.0:
+                        if t_oat < self._sat_min_k + 2.0:
+                            t_sup_e = max(self._sat_min_k + 1.0, min(t_ret - 6.0, min(z_los) - 2.0))
+                            oa_e = float(np.clip((t_ret - t_sup_e) / max(0.5, t_ret - t_oat), 0.3, 1.0))
+                            r_e = 1.0 - oa_e
+                            t_sup_e = r_e * t_ret + oa_e * t_oat
+                        else:
+                            r_e = 0.0
+                            t_sup_e = t_oat
+                        f_econ = [
+                            float(np.clip(fc * (tj - self._sat_min_k) / max(1.0, tj - t_sup_e), 0.0, 1.0))
+                            if fc > 1e-4
+                            else 0.0
+                            for fc, tj in zip(fc_list, z_temps)
+                        ]
+                        f_econ_max = max(f_econ) if f_econ else 0.0
+                        p_econ = float(
+                            np.clip(self._sp_max_pa * f_econ_max * f_econ_max, _STATIC_PRESSURE_MIN_PA, self._sp_max_pa)
+                        )
+                        sp_e = float(np.sqrt(p_econ / self._sp_max_pa))
+                        q_econ = sum(max(0.1 * sp_e, f) for f in f_econ)
+                        p_elec_econ = q_econ * p_econ * (2.0 - r_e) / 0.9
+                        if f_econ_max <= 0.98 and p_elec_econ < p_elec_mech:
+                            used_free_econ = True
+                            t_sup = t_sup_e
+                            f_vals = f_econ
+                            p_pa = p_econ
+                            cont[ctrl["temp_idx"]] = 1.0
+                            if r_idx_ahu is not None:
+                                cont[r_idx_ahu] = np.float32(2.0 * r_e - 1.0)
+                    if not used_free_econ:
+                        t_sup = self._sat_min_k
+                        f_vals = fc_list
+                        p_pa = p_mech
+                        cont[ctrl["temp_idx"]] = -1.0
+                        if r_idx_ahu is not None:
+                            cont[r_idx_ahu] = np.float32(2.0 * r_mech - 1.0)
                 else:
-                    f_vals = fc_list
-                f_max = max(f_vals) if f_vals else 0.0
-                p_pa = float(np.clip(_STATIC_PRESSURE_MAX_PA * f_max * f_max, _STATIC_PRESSURE_MIN_PA, _STATIC_PRESSURE_MAX_PA))
-                if use_econ and has_oat and (t_ret - t_oat) <= p_pa * _ECON_K_PER_PA:
-                    if r_idx_ahu is not None:
-                        cont[r_idx_ahu] = 1.0
-                    cont[ctrl["temp_idx"]] = -1.0
-                sqrt_p = float(np.sqrt(p_pa / _STATIC_PRESSURE_MAX_PA))
+                    use_econ = has_oat and (
+                        t_oat < t_ret - (_STATIC_PRESSURE_MIN_PA * _ECON_K_PER_PA + self.cfg.econ_margin_k)
+                    )
+                    if use_econ:
+                        t_sup_tgt = max(self._sat_min_k, min(t_ret - 4.0, min(z_his) - 3.0))
+                        oa_frac = float(np.clip((t_ret - t_sup_tgt) / max(0.5, t_ret - t_oat), 0.3, 1.0))
+                        recirc = 1.0 - oa_frac
+                        t_mix = recirc * t_ret + oa_frac * t_oat
+                        if t_oat > t_sup_tgt:
+                            t_sup = self._sat_min_k
+                            f_vals = fc_list
+                            cont[ctrl["temp_idx"]] = -1.0
+                        else:
+                            t_sup = t_mix
+                            cont[ctrl["temp_idx"]] = 1.0
+                            if t_sup > self._sat_min_k + 0.2:
+                                f_vals = [
+                                    float(np.clip(fc * (tj - self._sat_min_k) / max(2.0, tj - t_sup), 0.0, 1.0))
+                                    if fc > 1e-4
+                                    else 0.0
+                                    for fc, tj in zip(fc_list, z_temps)
+                                ]
+                            else:
+                                f_vals = fc_list
+                        if r_idx_ahu is not None:
+                            cont[r_idx_ahu] = np.float32(2.0 * recirc - 1.0)
+                    else:
+                        if r_idx_ahu is not None:
+                            cont[r_idx_ahu] = 1.0
+                        t_sup = self._sat_min_k
+                        f_vals = fc_list
+                        cont[ctrl["temp_idx"]] = -1.0
+
+                    f_max = max(f_vals) if f_vals else 0.0
+                    p_pa = float(
+                        np.clip(self._sp_max_pa * f_max * f_max, _STATIC_PRESSURE_MIN_PA, self._sp_max_pa)
+                    )
+                    if use_econ and has_oat and (t_ret - t_oat) <= p_pa * _ECON_K_PER_PA:
+                        if r_idx_ahu is not None:
+                            cont[r_idx_ahu] = 1.0
+                        cont[ctrl["temp_idx"]] = -1.0
+                        t_sup = self._sat_min_k
+                sqrt_p = float(np.sqrt(p_pa / self._sp_max_pa))
                 if p_idx is not None:
-                    cont[p_idx] = np.float32(np.clip(2.0 * (p_pa / _STATIC_PRESSURE_MAX_PA) - 1.0, -1.0, 1.0))
-                for (_, _, _, _, d_act, r_act), fj in zip(zones, f_vals):
+                    cont[p_idx] = np.float32(np.clip(2.0 * (p_pa / self._sp_max_pa) - 1.0, -1.0, 1.0))
+                for (_, t_idx, _, _, d_act, r_act), fj, tj in zip(zones, f_vals, z_temps):
+                    dj = float(np.clip(fj / max(0.1, sqrt_p), 0.0, 1.0)) if fj > 1e-4 else 0.0
                     if d_act is not None:
-                        dj = float(np.clip(fj / max(0.1, sqrt_p), 0.0, 1.0)) if fj > 1e-4 else 0.0
                         cont[d_act] = np.float32(2.0 * dj - 1.0)
                     if r_act is not None:
                         cont[r_act] = -1.0
+                    u_curr[t_idx] = max(0.1, dj) * sqrt_p * (t_sup - tj)
 
             elif any_heat and not any_cool:
                 cont[ctrl["temp_idx"]] = 1.0
@@ -490,11 +704,20 @@ class OptiThermPolicy:
                     cont[r_idx_ahu] = 1.0
                 f_vals = [min(fh, f_coil_est) for fh in fh_list]
                 f_max = max(f_vals) if f_vals else 0.0
-                p_pa = float(np.clip(_STATIC_PRESSURE_MAX_PA * f_max * f_max, _STATIC_PRESSURE_MIN_PA, _STATIC_PRESSURE_MAX_PA))
-                sqrt_p = float(np.sqrt(p_pa / _STATIC_PRESSURE_MAX_PA))
+                req_tw_k = (
+                    t_mix_07
+                    + (f_max / _COIL_CAP_RATIO) * max(1.0, _MAX_DISCHARGE_K - t_mix_07)
+                    + self.cfg.hws_temp_margin_k
+                )
+                if req_tw_k > max_req_tw:
+                    max_req_tw = req_tw_k
+                p_pa = float(
+                    np.clip(self._sp_max_pa * f_max * f_max, _STATIC_PRESSURE_MIN_PA, self._sp_max_pa)
+                )
+                sqrt_p = float(np.sqrt(p_pa / self._sp_max_pa))
                 if p_idx is not None:
-                    cont[p_idx] = np.float32(np.clip(2.0 * (p_pa / _STATIC_PRESSURE_MAX_PA) - 1.0, -1.0, 1.0))
-                for (_, _, _, _, d_act, r_act), fj, tj, lo_j in zip(zones, f_vals, z_temps, z_los):
+                    cont[p_idx] = np.float32(np.clip(2.0 * (p_pa / self._sp_max_pa) - 1.0, -1.0, 1.0))
+                for (_, t_idx, _, _, d_act, r_act), fj, tj, lo_j in zip(zones, f_vals, z_temps, z_los):
                     if fj > 1e-4:
                         dj = float(np.clip(fj / max(0.1, sqrt_p), 0.0, 1.0))
                         rj = float(np.clip(self.cfg.reheat_valve_overdrive * fj / max(0.05, f_coil_est), 0.0, 1.0))
@@ -522,24 +745,25 @@ class OptiThermPolicy:
                         cont[r_act] = np.float32(2.0 * rj - 1.0)
                         if rj > 1e-4:
                             active_reheat_entries.append((r_act, rj))
+                    zone_heating_info.append((t_idx, max(0.1, dj) * sqrt_p, rj, t_mix_07, tj))
 
             else:
                 if has_oat and t_oat < t_ret - 0.8:
-                    t_sup = max(288.0, min(t_ret - 3.0, t_mix_07))
+                    t_sup = max(self._sat_min_k + 3.0, min(t_ret - 3.0, t_mix_07))
                     oa_frac = float(np.clip((t_ret - t_sup) / max(0.5, t_ret - t_oat), 0.3, 1.0))
                     recirc = 1.0 - oa_frac
                     if r_idx_ahu is not None:
                         cont[r_idx_ahu] = np.float32(2.0 * recirc - 1.0)
-                    cont[ctrl["temp_idx"]] = 1.0 if t_oat <= t_sup else np.float32(
-                        2.0 * (t_sup - _SUPPLY_AIR_MIN_K) / (_SUPPLY_AIR_MAX_K - _SUPPLY_AIR_MIN_K) - 1.0
+                    cont[ctrl["temp_idx"]] = (
+                        1.0
+                        if t_oat <= t_sup
+                        else np.float32(2.0 * (t_sup - self._sat_min_k) / sat_span - 1.0)
                     )
                 else:
-                    t_sup = 288.0
+                    t_sup = self._sat_min_k + 3.0
                     if r_idx_ahu is not None:
                         cont[r_idx_ahu] = 1.0
-                    cont[ctrl["temp_idx"]] = np.float32(
-                        2.0 * (t_sup - _SUPPLY_AIR_MIN_K) / (_SUPPLY_AIR_MAX_K - _SUPPLY_AIR_MIN_K) - 1.0
-                    )
+                    cont[ctrl["temp_idx"]] = np.float32(2.0 * (t_sup - self._sat_min_k) / sat_span - 1.0)
                 f_coil = float(
                     np.clip(
                         _COIL_CAP_RATIO
@@ -552,64 +776,140 @@ class OptiThermPolicy:
                 )
                 f_vals = []
                 r_vals = []
+                f_heat_max_m = 0.0
                 for fc, fh, tj in zip(fc_list, fh_list, z_temps):
                     if fc > 1e-4:
                         fj = (
-                            float(np.clip(fc * (tj - _SUPPLY_AIR_MIN_K) / max(2.0, tj - t_sup), 0.0, 1.0))
-                            if t_sup > _SUPPLY_AIR_MIN_K + 0.2
+                            float(np.clip(fc * (tj - self._sat_min_k) / max(2.0, tj - t_sup), 0.0, 1.0))
+                            if t_sup > self._sat_min_k + 0.2
                             else fc
                         )
                         rj = 0.0
                     elif fh > 1e-4:
                         fj = min(fh, f_coil)
                         rj = float(np.clip(self.cfg.reheat_valve_overdrive * fj / max(0.05, f_coil), 0.0, 1.0))
+                        if fj > f_heat_max_m:
+                            f_heat_max_m = fj
                     else:
                         fj, rj = 0.0, 0.0
                     f_vals.append(fj)
                     r_vals.append(rj)
+                if f_heat_max_m > 1e-4:
+                    req_tw_k = (
+                        t_sup
+                        + (f_heat_max_m / _COIL_CAP_RATIO) * max(1.0, _MAX_DISCHARGE_K - t_sup)
+                        + self.cfg.hws_temp_margin_k
+                    )
+                    if req_tw_k > max_req_tw:
+                        max_req_tw = req_tw_k
                 f_max = max(f_vals) if f_vals else 0.0
-                p_pa = float(np.clip(_STATIC_PRESSURE_MAX_PA * f_max * f_max, _STATIC_PRESSURE_MIN_PA, _STATIC_PRESSURE_MAX_PA))
-                sqrt_p = float(np.sqrt(p_pa / _STATIC_PRESSURE_MAX_PA))
+                p_pa = float(
+                    np.clip(self._sp_max_pa * f_max * f_max, _STATIC_PRESSURE_MIN_PA, self._sp_max_pa)
+                )
+                sqrt_p = float(np.sqrt(p_pa / self._sp_max_pa))
                 if p_idx is not None:
-                    cont[p_idx] = np.float32(np.clip(2.0 * (p_pa / _STATIC_PRESSURE_MAX_PA) - 1.0, -1.0, 1.0))
-                for (_, _, _, _, d_act, r_act), fj, rj in zip(zones, f_vals, r_vals):
+                    cont[p_idx] = np.float32(np.clip(2.0 * (p_pa / self._sp_max_pa) - 1.0, -1.0, 1.0))
+                for (_, t_idx, _, _, d_act, r_act), fj, rj, tj in zip(zones, f_vals, r_vals, z_temps):
+                    dj = float(np.clip(fj / max(0.1, sqrt_p), 0.0, 1.0)) if fj > 1e-4 else 0.0
                     if d_act is not None:
-                        dj = float(np.clip(fj / max(0.1, sqrt_p), 0.0, 1.0)) if fj > 1e-4 else 0.0
                         cont[d_act] = np.float32(2.0 * dj - 1.0)
                     if r_act is not None:
                         cont[r_act] = np.float32(2.0 * rj - 1.0)
                         if rj > 1e-4:
                             active_reheat_entries.append((r_act, rj))
+                    zone_heating_info.append((t_idx, max(0.1, dj) * sqrt_p, rj, t_sup, tj))
 
         if active_reheat_entries:
-            r_max_all = max(rj for _, rj in active_reheat_entries)
             if 0 <= self.water_discrete_idx < self.n_discrete:
                 disc[self.water_discrete_idx] = 1
-            dp_frac = float(np.clip(r_max_all * r_max_all, self.cfg.min_hws_dp_frac, 1.0))
-            r_scale = 1.0 / float(np.sqrt(dp_frac))
-            for r_act, rj in active_reheat_entries:
-                cont[r_act] = np.float32(2.0 * min(1.0, rj * r_scale) - 1.0)
-            if self.water_pressure_idx is not None:
-                cont[self.water_pressure_idx] = np.float32(2.0 * dp_frac - 1.0)
-            if self.water_temp_idx is not None:
-                if (np.isfinite(oat_k) and oat_k < 280.0) or r_max_all > 0.25:
-                    tw_tgt = _WATER_MAX_K
-                else:
-                    tw_tgt = self.cfg.hws_min_temp_k + (_WATER_MAX_K - self.cfg.hws_min_temp_k) * float(
-                        np.clip(r_max_all / 0.25, 0.0, 1.0)
-                    )
-                cont[self.water_temp_idx] = np.float32(
-                    2.0 * (tw_tgt - _WATER_MIN_K) / (_WATER_MAX_K - _WATER_MIN_K) - 1.0
-                )
+            if self.cfg.use_exact_water_loop:
+                inv_od = 1.0 / max(1.0, self.cfg.reheat_valve_overdrive)
+                w_entries = [(r_act, min(1.0, rj * inv_od)) for r_act, rj in active_reheat_entries]
+                w_max = max(w for _, w in w_entries)
+                dp_frac = float(np.clip(w_max * w_max, 0.001, 1.0))
+                sqrt_dp = float(np.sqrt(dp_frac))
+                r_scale = 1.0 / max(1e-4, sqrt_dp)
+                for r_act, wj in w_entries:
+                    cont[r_act] = np.float32(2.0 * min(1.0, wj * r_scale) - 1.0)
+                for t_idx, f_eff, rj, t_in, tj in zone_heating_info:
+                    r_eff = min(1.0, min(1.0, rj * inv_od) * r_scale) * sqrt_dp
+                    eff_coil = min(1.0, r_eff * _COIL_CAP_RATIO / max(0.01, f_eff))
+                    t_disch = min(_MAX_DISCHARGE_K, t_in + eff_coil * max(0.0, tw_act - t_in))
+                    u_curr[t_idx] = f_eff * (t_disch - tj)
+                if self.water_pressure_idx is not None:
+                    cont[self.water_pressure_idx] = np.float32(2.0 * dp_frac - 1.0)
+                if self.water_temp_idx is not None:
+                    if (
+                        is_active
+                        and rem_day_h <= self.cfg.boiler_discharge_h
+                        and tw_act > max(self._water_min_k + 2.0, max_req_tw - self.cfg.hws_temp_margin_k + 1.0)
+                    ):
+                        tw_tgt = self._water_min_k
+                    elif tw_act >= max(max_req_tw, self.cfg.hws_pump_opt_temp_k if w_max > 0.25 else max_req_tw) + 1.5:
+                        tw_tgt = self._water_min_k
+                    else:
+                        base_tw = max(max_req_tw, self.cfg.hws_pump_opt_temp_k if w_max > 0.25 else max_req_tw)
+                        tw_tgt = float(np.clip(base_tw, self._water_min_k, self._water_max_k))
+                    w_span = max(1.0, self._water_max_k - self._water_min_k)
+                    cont[self.water_temp_idx] = np.float32(2.0 * (tw_tgt - self._water_min_k) / w_span - 1.0)
+            else:
+                r_max_all = max(rj for _, rj in active_reheat_entries)
+                dp_frac = float(np.clip(r_max_all * r_max_all, self.cfg.min_hws_dp_frac, 1.0))
+                sqrt_dp = float(np.sqrt(dp_frac))
+                r_scale = 1.0 / sqrt_dp
+                for r_act, rj in active_reheat_entries:
+                    cont[r_act] = np.float32(2.0 * min(1.0, rj * r_scale) - 1.0)
+                for t_idx, f_eff, rj, t_in, tj in zone_heating_info:
+                    r_eff = min(1.0, rj * r_scale) * sqrt_dp
+                    eff_coil = min(1.0, r_eff * _COIL_CAP_RATIO / max(0.01, f_eff))
+                    t_disch = min(_MAX_DISCHARGE_K, t_in + eff_coil * max(0.0, tw_act - t_in))
+                    u_curr[t_idx] = f_eff * (t_disch - tj)
+                if self.water_pressure_idx is not None:
+                    cont[self.water_pressure_idx] = np.float32(2.0 * dp_frac - 1.0)
+                if self.water_temp_idx is not None:
+                    if self.cfg.use_dynamic_boiler:
+                        tw_tgt = float(np.clip(max_req_tw, self._water_min_k, self._water_max_k))
+                        if (
+                            is_active
+                            and rem_day_h <= self.cfg.boiler_discharge_h
+                            and tw_act > max(self._water_min_k + 5.0, max_req_tw - self.cfg.hws_temp_margin_k + 2.0)
+                        ):
+                            tw_tgt = self._water_min_k
+                    else:
+                        if (np.isfinite(oat_k) and oat_k < 280.0) or r_max_all > 0.25:
+                            tw_tgt = self._water_max_k
+                        else:
+                            tw_tgt = self.cfg.hws_min_temp_k + (self._water_max_k - self.cfg.hws_min_temp_k) * float(
+                                np.clip(r_max_all / 0.25, 0.0, 1.0)
+                            )
+                    w_span = max(1.0, self._water_max_k - self._water_min_k)
+                    cont[self.water_temp_idx] = np.float32(2.0 * (tw_tgt - self._water_min_k) / w_span - 1.0)
         else:
+            for t_idx, f_eff, _, t_in, tj in zone_heating_info:
+                u_curr[t_idx] = f_eff * (t_in - tj)
             if 0 <= self.water_discrete_idx < self.n_discrete:
                 disc[self.water_discrete_idx] = 0
             if self.water_temp_idx is not None:
-                cont[self.water_temp_idx] = -1.0
+                if (
+                    in_precond
+                    and self.cfg.precond_boiler_lead_h > 0.0
+                    and h_to <= self.cfg.precond_boiler_lead_h
+                    and oat_allows_heat
+                    and all_teff
+                    and min(all_teff.values()) < c_lo - 1.0
+                ):
+                    tw_tgt = float(np.clip(self.cfg.precond_boiler_target_k, self._water_min_k, self._water_max_k))
+                    w_span = max(1.0, self._water_max_k - self._water_min_k)
+                    cont[self.water_temp_idx] = np.float32(2.0 * (tw_tgt - self._water_min_k) / w_span - 1.0)
+                else:
+                    cont[self.water_temp_idx] = -1.0
             if self.water_pressure_idx is not None:
                 cont[self.water_pressure_idx] = -1.0
 
-        self._prev_temps = all_temps
+        self._u_prev2 = self._u_prev1
+        self._u_prev1 = u_curr
+        self._prev_y = all_y
+        self._prev_teff = all_teff
 
         cont = np.nan_to_num(cont, nan=-1.0, posinf=1.0, neginf=-1.0)
         cont = np.clip(cont, -1.0, 1.0).astype(np.float32)

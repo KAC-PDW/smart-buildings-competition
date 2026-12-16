@@ -42,22 +42,26 @@ DEFAULT_VAL_B8 = [
 ]
 
 PARAM_BOUNDS: list[tuple[str, float, float]] = [
-    ("cool_margin_k", 0.02, 0.50),
-    ("heat_margin_k", 0.02, 0.50),
-    ("deriv_lookahead_steps", 0.00, 0.80),
-    ("cool_flow_gain", 0.40, 2.00),
-    ("heat_flow_gain", 0.40, 2.00),
-    ("cool_int_gain", 0.08, 0.90),
-    ("heat_int_gain", 0.08, 0.90),
-    ("int_decay_in_band", 0.02, 0.40),
-    ("min_flow_deadband", 0.003, 0.06),
-    ("reheat_flow_headroom", 0.90, 1.35),
-    ("reheat_valve_overdrive", 0.95, 1.40),
-    ("cold_temper_band_k", 0.00, 1.60),
-    ("precond_heat_ramp_kph", 2.00, 10.0),
-    ("precond_cool_ramp_kph", 2.50, 12.0),
-    ("precond_lead_h", 0.05, 0.60),
-    ("tou_precool_depth_k", 0.00, 0.70),
+    ("cool_margin_k", 0.05, 0.45),
+    ("heat_margin_k", 0.05, 0.45),
+    ("deriv_lookahead_steps", 0.00, 0.70),
+    ("cool_flow_gain", 0.40, 1.80),
+    ("heat_flow_gain", 0.35, 1.60),
+    ("cool_int_gain", 0.08, 0.80),
+    ("heat_int_gain", 0.08, 0.80),
+    ("int_decay_in_band", 0.02, 0.35),
+    ("reheat_flow_headroom", 0.90, 1.25),
+    ("reheat_valve_overdrive", 0.95, 1.35),
+    ("cold_temper_band_k", 0.00, 1.50),
+    ("precond_heat_ramp_kph", 3.50, 12.0),
+    ("precond_cool_ramp_kph", 3.50, 12.0),
+    ("precond_lead_h", 0.02, 0.40),
+    ("evening_coast_h", 0.00, 1.50),
+    ("hws_temp_margin_k", 2.00, 15.0),
+    ("boiler_discharge_h", 0.00, 2.50),
+    ("smith_blend", 0.20, 1.00),
+    ("drift_ff_weight", 0.00, 1.20),
+    ("tou_precool_depth_k", 0.00, 0.60),
 ]
 
 
@@ -121,12 +125,12 @@ def main() -> None:
     parser.add_argument(
         "--trials-jsonl",
         type=Path,
-        default=REPO_ROOT / "ablation_results" / "optitherm_cma_trials.jsonl",
+        default=REPO_ROOT / "ablation_results" / "optitherm_v4_cma_trials.jsonl",
     )
     parser.add_argument(
         "--out-config",
         type=Path,
-        default=REPO_ROOT / "ablation_results" / "optitherm_best_config.json",
+        default=REPO_ROOT / "ablation_results" / "optitherm_v4_best_config.json",
     )
     args = parser.parse_args()
 
