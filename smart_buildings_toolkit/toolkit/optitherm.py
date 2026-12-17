@@ -7,6 +7,7 @@ submission notebooks.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 import json
@@ -77,6 +78,16 @@ class OptiThermConfig:
     hws_pump_opt_temp_k: float = 340.0
     tou_precool_start_h: float = 0.0
 
+    use_area_scaling: bool = True
+    area_ref_m2: float = 160.0
+    area_gain_exp: float = 0.75
+    area_int_exp: float = 0.75
+    area_alpha_exp: float = 0.75
+    area_scale_min: float = 0.15
+    area_scale_max: float = 3.5
+    smith_clip_k: float = 8.0
+    smith_alpha_max: float = 4.0
+
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
@@ -146,6 +157,7 @@ class OptiThermPolicy:
         self._hws_temp_sensor_idx = name_to_idx.get("hws_supply_water_temperature_sensor")
 
         self._build_ahu_mapping(name_to_idx)
+        self._build_zone_area_scales(building_meta_data)
         self.forecaster = forecaster or PeriodicHeuristicForecaster()
         self.reset()
 
@@ -210,6 +222,75 @@ class OptiThermPolicy:
         )
         self.water_discrete_idx = self.n_discrete - 1
 
+    def _build_zone_area_scales(self, building_meta_data: Mapping[str, Any]) -> None:
+        self._zone_area_m2: dict[int, float] = {}
+        self._zone_gain_scale: dict[int, float] = {}
+        self._zone_int_scale: dict[int, float] = {}
+        self._zone_init_alpha: dict[int, float] = {}
+
+        room_area_by_num: dict[int, float] = {}
+        zm = building_meta_data.get("zone_map")
+        if zm is None:
+            zm = building_meta_data.get("floor_plan")
+        if zm is not None:
+            arr = np.asarray(zm)
+            if arr.ndim == 2 and arr.size > 0:
+                mask = arr == 0
+                try:
+                    from scipy import ndimage as _ndimage
+
+                    labeled, ncomp = _ndimage.label(
+                        mask, structure=np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.int32)
+                    )
+                    counts = np.bincount(labeled.ravel())
+                    for k in range(1, int(ncomp) + 1):
+                        room_area_by_num[k] = float(counts[k]) * 0.04
+                except ImportError:
+                    h, w = mask.shape
+                    visited = np.zeros((h, w), dtype=np.bool_)
+                    comp_id = 0
+                    for r in range(h):
+                        for c in range(w):
+                            if mask[r, c] and not visited[r, c]:
+                                comp_id += 1
+                                visited[r, c] = True
+                                q = deque([(r, c)])
+                                cnt = 0
+                                while q:
+                                    cr, cc = q.popleft()
+                                    cnt += 1
+                                    for nr, nc in ((cr - 1, cc), (cr + 1, cc), (cr, cc - 1), (cr, cc + 1)):
+                                        if 0 <= nr < h and 0 <= nc < w and mask[nr, nc] and not visited[nr, nc]:
+                                            visited[nr, nc] = True
+                                            q.append((nr, nc))
+                                room_area_by_num[comp_id] = float(cnt) * 0.04
+
+        a_ref = max(10.0, float(self.cfg.area_ref_m2))
+        for ctrl in self.ahu_controllers:
+            for vav_id, t_idx, _, _, _, _ in ctrl["zones"]:
+                r_num = self._numeric_suffix(vav_id)
+                area = room_area_by_num.get(r_num, a_ref)
+                self._zone_area_m2[t_idx] = area
+                if self.cfg.use_area_scaling:
+                    ratio = max(10.0, area) / a_ref
+                    self._zone_gain_scale[t_idx] = float(
+                        np.clip(ratio ** self.cfg.area_gain_exp, self.cfg.area_scale_min, self.cfg.area_scale_max)
+                    )
+                    self._zone_int_scale[t_idx] = float(
+                        np.clip(ratio ** self.cfg.area_int_exp, self.cfg.area_scale_min, self.cfg.area_scale_max)
+                    )
+                    self._zone_init_alpha[t_idx] = float(
+                        np.clip(
+                            self.cfg.smith_init_alpha * ((1.0 / ratio) ** self.cfg.area_alpha_exp),
+                            0.06,
+                            self.cfg.smith_alpha_max,
+                        )
+                    )
+                else:
+                    self._zone_gain_scale[t_idx] = 1.0
+                    self._zone_int_scale[t_idx] = 1.0
+                    self._zone_init_alpha[t_idx] = float(self.cfg.smith_init_alpha)
+
     def reset(self) -> None:
         self.forecaster.reset()
         self._prev_y: dict[int, float] = {}
@@ -262,17 +343,19 @@ class OptiThermPolicy:
     def _update_rls(self, t_idx: int, dy: float, u2: float) -> np.ndarray:
         theta = self._rls_theta.get(t_idx)
         if theta is None:
-            theta = np.array([0.0, self.cfg.smith_init_alpha], dtype=np.float64)
+            init_a = self._zone_init_alpha.get(t_idx, self.cfg.smith_init_alpha)
+            theta = np.array([0.0, init_a], dtype=np.float64)
         drift_j = float(theta[0])
         alpha_j = float(theta[1])
+        d_lim = 2.5 if self.cfg.use_area_scaling else 1.2
         if abs(u2) < 0.05:
-            drift_j = float(np.clip(0.80 * drift_j + 0.20 * dy, -1.2, 1.2))
+            drift_j = float(np.clip(0.80 * drift_j + 0.20 * dy, -d_lim, d_lim))
         else:
             err = dy - (drift_j + alpha_j * u2)
             denom = 1.0 + u2 * u2
-            drift_j = float(np.clip(drift_j + 0.12 * err / denom, -1.2, 1.2))
+            drift_j = float(np.clip(drift_j + 0.12 * err / denom, -d_lim, d_lim))
             if abs(u2) >= 0.5:
-                alpha_j = float(np.clip(alpha_j + 0.12 * err * u2 / denom, 0.05, 1.80))
+                alpha_j = float(np.clip(alpha_j + 0.12 * err * u2 / denom, 0.04, self.cfg.smith_alpha_max))
         theta = np.array([drift_j, alpha_j], dtype=np.float64)
         self._rls_theta[t_idx] = theta
         return theta
@@ -330,16 +413,24 @@ class OptiThermPolicy:
                 y_val = self._denorm_temp(obs[t_idx])
                 all_y[t_idx] = y_val
                 if self.cfg.use_smith_predictor:
+                    clip_k = float(self.cfg.smith_clip_k)
                     if t_idx in self._prev_y and t_idx in self._u_prev2:
-                        dy = float(np.clip(y_val - self._prev_y[t_idx], -2.5, 2.5))
+                        dy = float(np.clip(y_val - self._prev_y[t_idx], -clip_k, clip_k))
                         theta = self._update_rls(t_idx, dy, self._u_prev2[t_idx])
                     else:
+                        init_a = self._zone_init_alpha.get(t_idx, self.cfg.smith_init_alpha)
                         theta = self._rls_theta.get(
-                            t_idx, np.array([0.0, self.cfg.smith_init_alpha], dtype=np.float64)
+                            t_idx, np.array([0.0, init_a], dtype=np.float64)
                         )
                     if t_idx in self._u_prev1:
-                        delta_pred = float(np.clip(theta[0] + theta[1] * self._u_prev1[t_idx], -2.5, 2.5))
+                        u1_val = self._u_prev1[t_idx]
+                        delta_pred = float(np.clip(theta[0] + theta[1] * u1_val, -clip_k, clip_k))
                         t_eff = y_val + self.cfg.smith_blend * delta_pred
+                        if self.cfg.use_area_scaling:
+                            if u1_val > 0.0:
+                                t_eff = min(_MAX_DISCHARGE_K, t_eff)
+                            elif u1_val < 0.0:
+                                t_eff = max(self._sat_min_k, t_eff)
                     else:
                         t_eff = y_val
                 else:
@@ -484,18 +575,24 @@ class OptiThermPolicy:
                     t_int_ref = t_j + 0.5 * self.cfg.drift_ff_weight * drift_j
                     dt_c = max(2.0, t_j - self._sat_min_k)
                     dt_h = max(2.0, _MAX_DISCHARGE_K - t_j)
+                    gs_j = self._zone_gain_scale.get(t_idx, 1.0)
+                    is_j = self._zone_int_scale.get(t_idx, 1.0)
+                    kp_c = self.cfg.cool_flow_gain * gs_j
+                    kp_h = self.cfg.heat_flow_gain * gs_j
+                    ki_c = self.cfg.cool_int_gain * is_j
+                    ki_h = self.cfg.heat_int_gain * is_j
 
                     if t_j < lo_j + 0.4:
                         ic = 0.0
                     else:
                         ec_s = t_int_ref - hi_ref
                         if ec_s >= 0.0:
-                            ic = min(0.95, self._int_cool.get(t_idx, 0.0) + self.cfg.cool_int_gain * ec_s / dt_c)
+                            ic = min(0.95, self._int_cool.get(t_idx, 0.0) + ki_c * ec_s / dt_c)
                         else:
                             ic = max(
                                 0.0,
                                 self._int_cool.get(t_idx, 0.0) * (1.0 - self.cfg.int_decay_in_band)
-                                + self.cfg.cool_int_gain * ec_s / dt_c,
+                                + ki_c * ec_s / dt_c,
                             )
                     self._int_cool[t_idx] = ic
 
@@ -505,22 +602,22 @@ class OptiThermPolicy:
                     else:
                         eh_s = lo_ref - t_int_ref
                         if eh_s >= 0.0:
-                            ih = min(f_coil_est, self._int_heat.get(t_idx, 0.0) + self.cfg.heat_int_gain * eh_s / dt_h)
+                            ih = min(f_coil_est, self._int_heat.get(t_idx, 0.0) + ki_h * eh_s / dt_h)
                         else:
                             ih = max(
                                 0.0,
                                 self._int_heat.get(t_idx, 0.0) * (1.0 - self.cfg.int_decay_in_band)
-                                + self.cfg.heat_int_gain * eh_s / dt_h,
+                                + ki_h * eh_s / dt_h,
                             )
                     self._int_heat[t_idx] = ih
 
                     fc_j = (
-                        float(np.clip(self.cfg.cool_flow_gain * max(0.0, t_pred - hi_ref) / dt_c + ic, 0.0, 1.0))
+                        float(np.clip(kp_c * max(0.0, t_pred - hi_ref) / dt_c + ic, 0.0, 1.0))
                         if t_j > lo_j + 0.35
                         else 0.0
                     )
                     fh_j = (
-                        float(np.clip(self.cfg.heat_flow_gain * max(0.0, lo_ref - t_pred) / dt_h + ih, 0.0, f_coil_est))
+                        float(np.clip(kp_h * max(0.0, lo_ref - t_pred) / dt_h + ih, 0.0, f_coil_est))
                         if can_heat and t_j < hi_j - 0.35
                         else 0.0
                     )
@@ -557,17 +654,19 @@ class OptiThermPolicy:
                     eh = tgt_lo_now - t_p
                     ec = t_p - tgt_hi_now
 
+                    gs_j = self._zone_gain_scale.get(t_idx, 1.0)
+                    is_j = self._zone_int_scale.get(t_idx, 1.0)
                     if can_heat and eh > 0.0:
-                        ih = min(f_coil_est, self._int_heat.get(t_idx, 0.0) + self.cfg.heat_int_gain * eh / dt_h)
+                        ih = min(f_coil_est, self._int_heat.get(t_idx, 0.0) + self.cfg.heat_int_gain * is_j * eh / dt_h)
                         self._int_heat[t_idx] = ih
                         self._int_cool[t_idx] = 0.0
-                        fh_j = float(np.clip(self.cfg.heat_flow_gain * eh / dt_h + ih, 0.0, f_coil_est))
+                        fh_j = float(np.clip(self.cfg.heat_flow_gain * gs_j * eh / dt_h + ih, 0.0, f_coil_est))
                         fc_j = 0.0
                     elif ec > 0.0:
-                        ic = min(0.95, self._int_cool.get(t_idx, 0.0) + self.cfg.cool_int_gain * ec / dt_c)
+                        ic = min(0.95, self._int_cool.get(t_idx, 0.0) + self.cfg.cool_int_gain * is_j * ec / dt_c)
                         self._int_cool[t_idx] = ic
                         self._int_heat[t_idx] = 0.0
-                        fc_j = float(np.clip(self.cfg.cool_flow_gain * ec / dt_c + ic, 0.0, 1.0))
+                        fc_j = float(np.clip(self.cfg.cool_flow_gain * gs_j * ec / dt_c + ic, 0.0, 1.0))
                         fh_j = 0.0
                     else:
                         self._int_heat[t_idx] = self._int_heat.get(t_idx, 0.0) * (1.0 - self.cfg.int_decay_in_band)

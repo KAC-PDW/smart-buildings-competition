@@ -43,7 +43,7 @@ BEST_CONFIG = OptiThermConfig(
     boiler_discharge_h=1.112133,
     use_smith_predictor=True,
     smith_rls_forgetting=0.97,
-    smith_blend=0.593625,
+    smith_blend=0.5,
     smith_init_alpha=0.45,
     drift_ff_weight=0.860031,
     precond_boiler_lead_h=0.0,
@@ -56,6 +56,15 @@ BEST_CONFIG = OptiThermConfig(
     use_exact_water_loop=False,
     hws_pump_opt_temp_k=340.0,
     tou_precool_start_h=0.0,
+    use_area_scaling=True,
+    area_ref_m2=160.0,
+    area_gain_exp=0.75,
+    area_int_exp=0.75,
+    area_alpha_exp=0.75,
+    area_scale_min=0.15,
+    area_scale_max=3.5,
+    smith_clip_k=8.0,
+    smith_alpha_max=4.0,
 )
 
 
