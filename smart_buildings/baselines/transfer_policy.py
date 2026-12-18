@@ -15,7 +15,7 @@ from toolkit.forecasters import NoForecast, PeriodicHeuristicForecaster
 from toolkit.optitherm import OptiThermConfig, OptiThermPolicy
 
 BEST_CONFIG = OptiThermConfig(
-    cool_margin_k=0.280501,
+    cool_margin_k=0.18,
     heat_margin_k=0.097763,
     deriv_lookahead_steps=0.300719,
     cool_flow_gain=0.75834,
@@ -28,12 +28,12 @@ BEST_CONFIG = OptiThermConfig(
     reheat_valve_overdrive=1.108413,
     min_hws_dp_frac=0.02,
     hws_min_temp_k=335.0,
-    cold_temper_band_k=1.37619,
+    cold_temper_band_k=0.0,
     hot_oat_heat_gate_k=4.0,
     use_early_departure_shutoff=True,
-    precond_heat_ramp_kph=6.702434,
+    precond_heat_ramp_kph=12.0,
     precond_cool_ramp_kph=8.802658,
-    precond_lead_h=0.070295,
+    precond_lead_h=0.12,
     max_precond_hours=3.0,
     tou_precool_depth_k=0.036228,
     econ_margin_k=0.1,
@@ -65,6 +65,15 @@ BEST_CONFIG = OptiThermConfig(
     area_scale_max=3.5,
     smith_clip_k=8.0,
     smith_alpha_max=4.0,
+    use_holiday_shutoff=True,
+    holiday_detect_h=0.3,
+    use_eod_lag_fix=True,
+    eod_shutoff_lead_h=0.09,
+    morning_handoff_h=0.25,
+    morning_cool_ff_k=0.2,
+    use_opt_free_econ=False,
+    area_precond_exp=0.0,
+    oat_precond_heat_slope=0.0,
 )
 
 
@@ -72,7 +81,7 @@ class TransferPolicy:
     name = "transfer"
 
     def __init__(self, building_meta_data: Mapping[str, Any], action_spec: Any) -> None:
-        fc = PeriodicHeuristicForecaster() if True else NoForecast()
+        fc = PeriodicHeuristicForecaster() if False else NoForecast()
         self._impl = OptiThermPolicy(
             building_meta_data, action_spec, config=BEST_CONFIG, forecaster=fc
         )

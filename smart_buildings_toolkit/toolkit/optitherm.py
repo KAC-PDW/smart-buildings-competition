@@ -29,43 +29,43 @@ _COIL_CAP_RATIO = 0.23266
 class OptiThermConfig:
     """Physically meaningful, serializable parameters for OptiThermPolicy."""
 
-    cool_margin_k: float = 0.191928
-    heat_margin_k: float = 0.195797
-    deriv_lookahead_steps: float = 0.316231
+    cool_margin_k: float = 0.18
+    heat_margin_k: float = 0.097763
+    deriv_lookahead_steps: float = 0.300719
 
-    cool_flow_gain: float = 0.782366
-    heat_flow_gain: float = 0.535237
-    cool_int_gain: float = 0.324417
-    heat_int_gain: float = 0.268281
-    int_decay_in_band: float = 0.075285
+    cool_flow_gain: float = 0.75834
+    heat_flow_gain: float = 0.483926
+    cool_int_gain: float = 0.496652
+    heat_int_gain: float = 0.302087
+    int_decay_in_band: float = 0.023671
     min_flow_deadband: float = 0.007766
 
-    reheat_flow_headroom: float = 0.986636
-    reheat_valve_overdrive: float = 1.153319
+    reheat_flow_headroom: float = 1.019292
+    reheat_valve_overdrive: float = 1.108413
     min_hws_dp_frac: float = 0.02
     hws_min_temp_k: float = 335.0
-    cold_temper_band_k: float = 0.81414
+    cold_temper_band_k: float = 0.0
     hot_oat_heat_gate_k: float = 4.0
 
     use_early_departure_shutoff: bool = True
-    precond_heat_ramp_kph: float = 7.5
-    precond_cool_ramp_kph: float = 8.0
-    precond_lead_h: float = 0.08
+    precond_heat_ramp_kph: float = 12.0
+    precond_cool_ramp_kph: float = 8.802658
+    precond_lead_h: float = 0.12
     max_precond_hours: float = 3.0
-    tou_precool_depth_k: float = 0.04334
-    econ_margin_k: float = 0.10
+    tou_precool_depth_k: float = 0.036228
+    econ_margin_k: float = 0.1
 
-    evening_coast_h: float = 0.75
+    evening_coast_h: float = 0.757013
 
     use_dynamic_boiler: bool = True
-    hws_temp_margin_k: float = 6.0
-    boiler_discharge_h: float = 1.50
+    hws_temp_margin_k: float = 5.777158
+    boiler_discharge_h: float = 1.112133
 
     use_smith_predictor: bool = True
     smith_rls_forgetting: float = 0.97
-    smith_blend: float = 0.7
+    smith_blend: float = 0.5
     smith_init_alpha: float = 0.45
-    drift_ff_weight: float = 0.8
+    drift_ff_weight: float = 0.860031
 
     precond_boiler_lead_h: float = 0.0
     precond_boiler_target_k: float = 342.0
@@ -87,6 +87,16 @@ class OptiThermConfig:
     area_scale_max: float = 3.5
     smith_clip_k: float = 8.0
     smith_alpha_max: float = 4.0
+
+    use_holiday_shutoff: bool = True
+    holiday_detect_h: float = 0.3
+    use_eod_lag_fix: bool = True
+    eod_shutoff_lead_h: float = 0.09
+    morning_handoff_h: float = 0.25
+    morning_cool_ff_k: float = 0.2
+    use_opt_free_econ: bool = False
+    area_precond_exp: float = 0.0
+    oat_precond_heat_slope: float = 0.0
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -301,6 +311,7 @@ class OptiThermPolicy:
         self._int_cool: dict[int, float] = {}
         self._int_heat: dict[int, float] = {}
         self._seen_occ_today: bool = False
+        self._prev_cm_now: bool = False
 
     def _denorm_temp(self, val: float) -> float:
         return float(val) * self._z_std + self._z_mean
@@ -392,6 +403,9 @@ class OptiThermPolicy:
         elif not cm_now and num_occ <= 0.5:
             self._seen_occ_today = False
 
+        just_exited_cm = (not cm_now) and self._prev_cm_now
+        self._prev_cm_now = cm_now
+
         dep_start_h = float(max(self.morning_start_hour + 6, self.evening_start_hour - 6))
         all_departed = (
             self.cfg.use_early_departure_shutoff
@@ -400,7 +414,25 @@ class OptiThermPolicy:
             and num_occ <= 0.5
             and h_exact >= dep_start_h
         )
-        is_active = (num_occ > 0.5) or (cm_now and not all_departed)
+        holiday_empty = (
+            self.cfg.use_holiday_shutoff
+            and (self._occupants_idx is not None)
+            and cm_now
+            and (not self._seen_occ_today)
+            and num_occ <= 0.5
+            and h_exact >= float(self.morning_start_hour) + self.cfg.holiday_detect_h
+        )
+        eod_shutoff = (
+            self.cfg.eod_shutoff_lead_h > 0.0
+            and cm_now
+            and (float(self.evening_start_hour) - h_exact) <= self.cfg.eod_shutoff_lead_h
+        )
+        occ_active = (
+            (num_occ > 0.5)
+            and (not (self.cfg.use_eod_lag_fix and just_exited_cm))
+            and (not eod_shutoff)
+        )
+        is_active = occ_active or (cm_now and not all_departed and not holiday_empty and not eod_shutoff)
 
         h_to = self._hours_to_next_workday_start(h_exact, day)
         is_holiday_morning = (0.0 < h_to <= 1.0) and (not cm_soon)
@@ -472,6 +504,16 @@ class OptiThermPolicy:
             and day < 5
             and (self.cfg.tou_precool_start_h <= h_exact < 11.5)
             and (is_active or (in_precond and h_to <= 2.0))
+        )
+
+        in_morning_handoff = (
+            is_active
+            and (self.cfg.morning_handoff_h > 0.0)
+            and (0.0 <= (h_exact - float(self.morning_start_hour)) < self.cfg.morning_handoff_h)
+        )
+        morning_cool_window = (
+            (self.cfg.morning_cool_ff_k > 0.0)
+            and ((float(self.morning_start_hour) - 0.20) <= h_exact < (float(self.morning_start_hour) + 0.25))
         )
 
         tw_act = self._current_water_temp_k(obs)
@@ -556,6 +598,7 @@ class OptiThermPolicy:
                     elif need_heat_wake and not need_cool_wake:
                         batch_heat_shift = charge_k
 
+                mc_ff = self.cfg.morning_cool_ff_k if (morning_cool_window and (not has_oat or t_oat > c_lo - 2.0)) else 0.0
                 for (_, t_idx, _, _, _, _), t_j, lo_j, hi_j in zip(zones, z_temps, z_los, z_his):
                     dt_j = all_dtemps[t_idx]
                     drift_j = (
@@ -568,10 +611,12 @@ class OptiThermPolicy:
                         hi_j
                         - cool_margin_eff
                         - batch_cool_shift
+                        - mc_ff
                         - (self.cfg.tou_precool_depth_k if tou_precool_active else 0.0),
                     )
                     lo_ref = min(hi_j - 0.15, lo_j + heat_margin_eff + batch_heat_shift)
-                    t_pred = t_j + self.cfg.drift_ff_weight * drift_j + self.cfg.deriv_lookahead_steps * dt_j
+                    deriv_term = 0.0 if in_morning_handoff else (self.cfg.deriv_lookahead_steps * dt_j)
+                    t_pred = t_j + self.cfg.drift_ff_weight * drift_j + deriv_term
                     t_int_ref = t_j + 0.5 * self.cfg.drift_ff_weight * drift_j
                     dt_c = max(2.0, t_j - self._sat_min_k)
                     dt_h = max(2.0, _MAX_DISCHARGE_K - t_j)
@@ -635,13 +680,28 @@ class OptiThermPolicy:
                     fh_list.append(fh_j)
             else:
                 rem_h = max(0.0, h_to - self.cfg.precond_lead_h)
-                tgt_lo_now = (c_lo + self.cfg.heat_margin_k) - self.cfg.precond_heat_ramp_kph * rem_h
+                mc_ff = self.cfg.morning_cool_ff_k if (morning_cool_window and (not has_oat or t_oat > c_lo - 2.0)) else 0.0
+                heat_ramp_base = max(
+                    1.0,
+                    self.cfg.precond_heat_ramp_kph
+                    + (self.cfg.oat_precond_heat_slope * max(0.0, c_lo - t_oat) if has_oat else 0.0),
+                )
                 tgt_hi_base = max(
                     c_lo + 0.6,
-                    c_hi - self.cfg.cool_margin_k - (0.5 * self.cfg.tou_precool_depth_k if tou_precool_active else 0.0),
+                    c_hi
+                    - self.cfg.cool_margin_k
+                    - mc_ff
+                    - (0.5 * self.cfg.tou_precool_depth_k if tou_precool_active else 0.0),
                 )
-                tgt_hi_now = tgt_hi_base + self.cfg.precond_cool_ramp_kph * rem_h
+                a_ref_p = max(10.0, float(self.cfg.area_ref_m2))
                 for (_, t_idx, _, _, _, _), t_j in zip(zones, z_temps):
+                    if self.cfg.area_precond_exp != 0.0:
+                        a_j = max(10.0, self._zone_area_m2.get(t_idx, a_ref_p))
+                        a_scale_p = float(np.clip((a_ref_p / a_j) ** self.cfg.area_precond_exp, 0.4, 2.5))
+                    else:
+                        a_scale_p = 1.0
+                    tgt_lo_now = (c_lo + self.cfg.heat_margin_k) - (heat_ramp_base * a_scale_p) * rem_h
+                    tgt_hi_now = tgt_hi_base + (self.cfg.precond_cool_ramp_kph * a_scale_p) * rem_h
                     drift_j = (
                         float(self._rls_theta[t_idx][0])
                         if (self.cfg.use_smith_predictor and t_idx in self._rls_theta)
@@ -707,35 +767,68 @@ class OptiThermPolicy:
                     used_free_econ = False
                     active_cool_temps = [tj for fc, tj in zip(fc_list, z_temps) if fc > 1e-4]
                     if active_cool_temps and t_oat < min(active_cool_temps) - 1.0:
-                        if t_oat < self._sat_min_k + 2.0:
-                            t_sup_e = max(self._sat_min_k + 1.0, min(t_ret - 6.0, min(z_los) - 2.0))
-                            oa_e = float(np.clip((t_ret - t_sup_e) / max(0.5, t_ret - t_oat), 0.3, 1.0))
-                            r_e = 1.0 - oa_e
-                            t_sup_e = r_e * t_ret + oa_e * t_oat
+                        if self.cfg.use_opt_free_econ and t_oat < self._sat_min_k + 2.0:
+                            best_p_econ = p_elec_mech
+                            best_cand = None
+                            min_cool_t = min(active_cool_temps)
+                            for r_c in (0.0, 0.15, 0.30, 0.45, 0.60, 0.70):
+                                t_sup_c = r_c * t_ret + (1.0 - r_c) * t_oat
+                                if t_sup_c < 278.0 or t_sup_c >= min_cool_t - 1.0:
+                                    continue
+                                f_c = [
+                                    float(np.clip(fc * (tj - self._sat_min_k) / max(1.0, tj - t_sup_c), 0.0, 1.0))
+                                    if fc > 1e-4
+                                    else 0.0
+                                    for fc, tj in zip(fc_list, z_temps)
+                                ]
+                                f_c_max = max(f_c) if f_c else 0.0
+                                if f_c_max > 0.98:
+                                    continue
+                                p_c = float(
+                                    np.clip(self._sp_max_pa * f_c_max * f_c_max, _STATIC_PRESSURE_MIN_PA, self._sp_max_pa)
+                                )
+                                sp_c = float(np.sqrt(p_c / self._sp_max_pa))
+                                q_c = sum(max(0.1 * sp_c, f) for f in f_c)
+                                pe_c = q_c * p_c * (2.0 - r_c) / 0.9
+                                if pe_c < best_p_econ:
+                                    best_p_econ = pe_c
+                                    best_cand = (r_c, t_sup_c, f_c, p_c)
+                            if best_cand is not None:
+                                r_e, t_sup, f_vals, p_pa = best_cand
+                                used_free_econ = True
+                                cont[ctrl["temp_idx"]] = 1.0
+                                if r_idx_ahu is not None:
+                                    cont[r_idx_ahu] = np.float32(2.0 * r_e - 1.0)
                         else:
-                            r_e = 0.0
-                            t_sup_e = t_oat
-                        f_econ = [
-                            float(np.clip(fc * (tj - self._sat_min_k) / max(1.0, tj - t_sup_e), 0.0, 1.0))
-                            if fc > 1e-4
-                            else 0.0
-                            for fc, tj in zip(fc_list, z_temps)
-                        ]
-                        f_econ_max = max(f_econ) if f_econ else 0.0
-                        p_econ = float(
-                            np.clip(self._sp_max_pa * f_econ_max * f_econ_max, _STATIC_PRESSURE_MIN_PA, self._sp_max_pa)
-                        )
-                        sp_e = float(np.sqrt(p_econ / self._sp_max_pa))
-                        q_econ = sum(max(0.1 * sp_e, f) for f in f_econ)
-                        p_elec_econ = q_econ * p_econ * (2.0 - r_e) / 0.9
-                        if f_econ_max <= 0.98 and p_elec_econ < p_elec_mech:
-                            used_free_econ = True
-                            t_sup = t_sup_e
-                            f_vals = f_econ
-                            p_pa = p_econ
-                            cont[ctrl["temp_idx"]] = 1.0
-                            if r_idx_ahu is not None:
-                                cont[r_idx_ahu] = np.float32(2.0 * r_e - 1.0)
+                            if t_oat < self._sat_min_k + 2.0:
+                                t_sup_e = max(self._sat_min_k + 1.0, min(t_ret - 6.0, min(z_los) - 2.0))
+                                oa_e = float(np.clip((t_ret - t_sup_e) / max(0.5, t_ret - t_oat), 0.3, 1.0))
+                                r_e = 1.0 - oa_e
+                                t_sup_e = r_e * t_ret + oa_e * t_oat
+                            else:
+                                r_e = 0.0
+                                t_sup_e = t_oat
+                            f_econ = [
+                                float(np.clip(fc * (tj - self._sat_min_k) / max(1.0, tj - t_sup_e), 0.0, 1.0))
+                                if fc > 1e-4
+                                else 0.0
+                                for fc, tj in zip(fc_list, z_temps)
+                            ]
+                            f_econ_max = max(f_econ) if f_econ else 0.0
+                            p_econ = float(
+                                np.clip(self._sp_max_pa * f_econ_max * f_econ_max, _STATIC_PRESSURE_MIN_PA, self._sp_max_pa)
+                            )
+                            sp_e = float(np.sqrt(p_econ / self._sp_max_pa))
+                            q_econ = sum(max(0.1 * sp_e, f) for f in f_econ)
+                            p_elec_econ = q_econ * p_econ * (2.0 - r_e) / 0.9
+                            if f_econ_max <= 0.98 and p_elec_econ < p_elec_mech:
+                                used_free_econ = True
+                                t_sup = t_sup_e
+                                f_vals = f_econ
+                                p_pa = p_econ
+                                cont[ctrl["temp_idx"]] = 1.0
+                                if r_idx_ahu is not None:
+                                    cont[r_idx_ahu] = np.float32(2.0 * r_e - 1.0)
                     if not used_free_econ:
                         t_sup = self._sat_min_k
                         f_vals = fc_list
