@@ -41,14 +41,14 @@ class OptiThermConfig:
     min_flow_deadband: float = 0.007766
 
     reheat_flow_headroom: float = 1.019292
-    reheat_valve_overdrive: float = 1.108413
+    reheat_valve_overdrive: float = 1.3
     min_hws_dp_frac: float = 0.02
     hws_min_temp_k: float = 335.0
     cold_temper_band_k: float = 0.0
     hot_oat_heat_gate_k: float = 4.0
 
     use_early_departure_shutoff: bool = True
-    precond_heat_ramp_kph: float = 12.0
+    precond_heat_ramp_kph: float = 15.0
     precond_cool_ramp_kph: float = 8.802658
     precond_lead_h: float = 0.12
     max_precond_hours: float = 3.0
@@ -58,7 +58,7 @@ class OptiThermConfig:
     evening_coast_h: float = 0.757013
 
     use_dynamic_boiler: bool = True
-    hws_temp_margin_k: float = 5.777158
+    hws_temp_margin_k: float = 18.0
     boiler_discharge_h: float = 1.112133
 
     use_smith_predictor: bool = True
@@ -93,7 +93,11 @@ class OptiThermConfig:
     use_eod_lag_fix: bool = True
     eod_shutoff_lead_h: float = 0.09
     morning_handoff_h: float = 0.25
-    morning_cool_ff_k: float = 0.2
+    morning_cool_ff_k: float = 1.1
+    morning_heat_ff_k: float = 1.8
+    morning_ff_pre_h: float = 0.2
+    morning_ff_post_h: float = 0.25
+    morning_ff_taper: bool = False
     use_opt_free_econ: bool = False
     area_precond_exp: float = 0.0
     oat_precond_heat_slope: float = 0.0
@@ -511,10 +515,18 @@ class OptiThermPolicy:
             and (self.cfg.morning_handoff_h > 0.0)
             and (0.0 <= (h_exact - float(self.morning_start_hour)) < self.cfg.morning_handoff_h)
         )
-        morning_cool_window = (
-            (self.cfg.morning_cool_ff_k > 0.0)
-            and ((float(self.morning_start_hour) - 0.20) <= h_exact < (float(self.morning_start_hour) + 0.25))
-        )
+        m_start = float(self.morning_start_hour)
+        ff_pre = float(self.cfg.morning_ff_pre_h)
+        ff_post = max(0.01, float(self.cfg.morning_ff_post_h))
+        if (m_start - ff_pre) <= h_exact < (m_start + ff_post):
+            if self.cfg.morning_ff_taper and h_exact > m_start:
+                ff_taper = float(np.clip(1.0 - (h_exact - m_start) / ff_post, 0.0, 1.0))
+            else:
+                ff_taper = 1.0
+        else:
+            ff_taper = 0.0
+        morning_cool_window = (self.cfg.morning_cool_ff_k > 0.0) and (ff_taper > 0.0)
+        morning_heat_window = (self.cfg.morning_heat_ff_k > 0.0) and (ff_taper > 0.0)
 
         tw_act = self._current_water_temp_k(obs)
         oat_allows_heat = (not np.isfinite(oat_k)) or (oat_k < c_lo - self.cfg.hot_oat_heat_gate_k)
@@ -598,7 +610,8 @@ class OptiThermPolicy:
                     elif need_heat_wake and not need_cool_wake:
                         batch_heat_shift = charge_k
 
-                mc_ff = self.cfg.morning_cool_ff_k if (morning_cool_window and (not has_oat or t_oat > c_lo - 2.0)) else 0.0
+                mc_ff = (self.cfg.morning_cool_ff_k * ff_taper) if (morning_cool_window and (not has_oat or t_oat > c_lo - 2.0)) else 0.0
+                mh_ff = (self.cfg.morning_heat_ff_k * ff_taper) if (morning_heat_window and oat_allows_heat) else 0.0
                 for (_, t_idx, _, _, _, _), t_j, lo_j, hi_j in zip(zones, z_temps, z_los, z_his):
                     dt_j = all_dtemps[t_idx]
                     drift_j = (
@@ -614,7 +627,7 @@ class OptiThermPolicy:
                         - mc_ff
                         - (self.cfg.tou_precool_depth_k if tou_precool_active else 0.0),
                     )
-                    lo_ref = min(hi_j - 0.15, lo_j + heat_margin_eff + batch_heat_shift)
+                    lo_ref = min(hi_j - 0.15, lo_j + heat_margin_eff + batch_heat_shift + mh_ff)
                     deriv_term = 0.0 if in_morning_handoff else (self.cfg.deriv_lookahead_steps * dt_j)
                     t_pred = t_j + self.cfg.drift_ff_weight * drift_j + deriv_term
                     t_int_ref = t_j + 0.5 * self.cfg.drift_ff_weight * drift_j
@@ -680,7 +693,8 @@ class OptiThermPolicy:
                     fh_list.append(fh_j)
             else:
                 rem_h = max(0.0, h_to - self.cfg.precond_lead_h)
-                mc_ff = self.cfg.morning_cool_ff_k if (morning_cool_window and (not has_oat or t_oat > c_lo - 2.0)) else 0.0
+                mc_ff = (self.cfg.morning_cool_ff_k * ff_taper) if (morning_cool_window and (not has_oat or t_oat > c_lo - 2.0)) else 0.0
+                mh_ff = (self.cfg.morning_heat_ff_k * ff_taper) if (morning_heat_window and oat_allows_heat) else 0.0
                 heat_ramp_base = max(
                     1.0,
                     self.cfg.precond_heat_ramp_kph
@@ -700,7 +714,7 @@ class OptiThermPolicy:
                         a_scale_p = float(np.clip((a_ref_p / a_j) ** self.cfg.area_precond_exp, 0.4, 2.5))
                     else:
                         a_scale_p = 1.0
-                    tgt_lo_now = (c_lo + self.cfg.heat_margin_k) - (heat_ramp_base * a_scale_p) * rem_h
+                    tgt_lo_now = (c_lo + self.cfg.heat_margin_k + mh_ff) - (heat_ramp_base * a_scale_p) * rem_h
                     tgt_hi_now = tgt_hi_base + (self.cfg.precond_cool_ramp_kph * a_scale_p) * rem_h
                     drift_j = (
                         float(self._rls_theta[t_idx][0])

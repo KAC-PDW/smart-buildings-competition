@@ -63,5 +63,8 @@ Suite: `b1/fairbanks_1`, `b1/phoenix_5`, `b2/denver_8`, `b8/fairbanks_8`, `b8/ph
 - `audit_submission_bitexact.py`: **PASS** (`max_cont_diff = 0.00e+00`, `max_disc_diff = 0`, `0` forbidden tokens in both `optitherm.py` and `submission_notebook.ipynb`)
 - `git diff smart_buildings/smart_control/`: **empty**
 
-## 5. Official Kaggle 36-Rollout (`v21`) & Public LB (`v4`)
-- *Pending Kaggle `v21` (`kabonzz/notebookaf13d60ffe`) and `v4` (`kabonzz/smart-buildings-optitherm-submission`) completion.*
+## 5. Official Kaggle 36-Rollout (`v21`) Results
+- **Official 30 Dev (`shipped`, 8,640 steps):** `0.007682` (`v20`) → **`0.007528`** (**`-2.00%`**, all 5 climates improved: `atlanta -1.45%`, `denver -2.43%`, `fairbanks -1.73%`, `phoenix -1.71%`, `singapore -3.17%`)
+- **Unseen 6-Climate (`unseen_diverse`, 8,640 steps):** `0.014196` (`v20`) → **`0.014106`** (**`-0.64%`**: `minneapolis_1 -1.01%`, `atlanta_4 -3.52%`, `denver_1 -0.80%`, `fairbanks_3 +0.88%`, `phoenix_2 +0.28%`, `singapore_2 -0.88%`)
+- **Private Internet-OFF submission kernel (`kabonzz/smart-buildings-optitherm-submission` `v4`):** `COMPLETE` (not submitted separately; superseded by `OptiTherm v8` in Run 15).
+- Note: Team Public LB reached `0.00948` (`ref 60091803`, 2026-12-19 03:42 UTC) from an external/teammate submission.
