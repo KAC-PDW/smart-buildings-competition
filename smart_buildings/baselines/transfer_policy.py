@@ -66,7 +66,7 @@ BEST_CONFIG = OptiThermConfig(
     smith_clip_k=8.0,
     smith_alpha_max=4.0,
     use_holiday_shutoff=True,
-    holiday_detect_h=0.3,
+    holiday_detect_h=0.12,
     use_eod_lag_fix=True,
     eod_shutoff_lead_h=0.09,
     morning_handoff_h=0.25,
@@ -78,6 +78,23 @@ BEST_CONFIG = OptiThermConfig(
     use_opt_free_econ=False,
     area_precond_exp=0.0,
     oat_precond_heat_slope=0.0,
+    use_two_state_mpc=True,
+    mpc_beta_wall=0.035,
+    mpc_base_cool_m=0.015,
+    mpc_base_heat_m=0.015,
+    mpc_k_sigma=0.35,
+    mpc_bias_alpha=0.35,
+    mpc_start_after_h=0.1,
+    mpc_eod_coast_h=0.5,
+    use_kkt_target=True,
+    kkt_horizon_steps=5.0,
+    use_ahu_econ_gate=True,
+    ahu_gate_horizon=2.0,
+    use_energy_boiler_discharge=True,
+    boiler_discharge_safety=0.9,
+    deep_cold_thresh_k=278.0,
+    deep_cold_ramp_kph=8.0,
+    deep_cold_max_pre_h=4.5,
 )
 
 
@@ -85,7 +102,7 @@ class TransferPolicy:
     name = "transfer"
 
     def __init__(self, building_meta_data: Mapping[str, Any], action_spec: Any) -> None:
-        fc = PeriodicHeuristicForecaster() if False else NoForecast()
+        fc = PeriodicHeuristicForecaster() if True else NoForecast()
         self._impl = OptiThermPolicy(
             building_meta_data, action_spec, config=BEST_CONFIG, forecaster=fc
         )

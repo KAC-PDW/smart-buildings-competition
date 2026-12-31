@@ -50,4 +50,6 @@
 - `git diff smart_buildings/smart_control/`: **empty**
 
 ## 5. Official Kaggle 36-Rollout (`v22`) & Private Submission (`v5`)
-- *Pending Kaggle `v22` (`kabonzz/notebookaf13d60ffe`) and `v5` (`kabonzz/smart-buildings-optitherm-submission`) completion.*
+- **Official 30 Dev (`shipped`, 8,640 steps):** `0.007682` (`v20`) → `0.007528` (`v21`) → **`0.007276`** (**`-3.34%` vs `v21`**, **`-5.28%` vs `v20`**, ALL 5 climates improved: `denver -5.57%`, `singapore -3.89%`, `atlanta -3.77%`, `phoenix -2.77%`, `fairbanks -2.54%`)
+- **Unseen 6-Climate (`unseen_diverse`, 8,640 steps):** `0.014196` (`v20`) → `0.014106` (`v21`) → **`0.014043`** (**`-0.44%` vs `v21`**, **`-1.08%` vs `v20`**: `minneapolis_1 -1.82%`, `atlanta_4 -1.35%`, `singapore_2 -0.34%`, `fairbanks_3 -0.19%`, `phoenix_2 +0.46%`, `denver_1 +1.17%`)
+- **Private Internet-OFF submission kernel (`kabonzz/smart-buildings-optitherm-submission` `v5`):** `COMPLETE`, submitted to `neurips-2026-smart-buildings` (Public LB scoring pending).
