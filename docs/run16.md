@@ -67,4 +67,6 @@
 - `git diff smart_buildings/smart_control/`: **empty**
 
 ## 5. Official Kaggle 36-Rollout (`v23`) & Private Submission (`v6`)
-- Pending completion of `kabonzz/notebookaf13d60ffe` (`v23`) and `kabonzz/smart-buildings-optitherm-submission` (`v6`).
+- **Official 30 Dev (`shipped`, 8,640 steps):** `0.007276` (`v22`) → **`0.007043`** (**`-3.20%` vs `v22`**, **`30/30` scenarios improved**: `denver -5.48%`, `atlanta -4.49%`, `phoenix -2.96%`, `singapore -2.70%`, `fairbanks -2.38%`; `76.7 min` total policy wall time across 30 rollouts, well within the `540 min` Kaggle limit).
+- **Unseen 6-Climate (`unseen_diverse`, 8,640 steps):** `0.014043` (`v22`) → **`0.013540`** (**`-3.58%` vs `v22`**, **`6/6` giant unseen buildings improved**: `phoenix_2 -5.31%`, `denver_1 -4.76%`, `fairbanks_3 -4.04%`, `minneapolis_1 -3.26%`, `atlanta_4 -2.46%`, `singapore_2 -2.18%`).
+- **Private Internet-OFF submission kernel (`kabonzz/smart-buildings-optitherm-submission` `v6`):** `COMPLETE`, submitted (`ref 60801968`, Public LB scoring pending).
